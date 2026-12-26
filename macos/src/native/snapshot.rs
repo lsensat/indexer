@@ -33,6 +33,12 @@ pub fn save(mtm: MainThreadMarker, controller: &Controller, folder: &Path) -> Re
 
     let settings = ui::Settings::new(mtm, controller, &Config::default());
     write(mtm, &settings.content, &folder.join("settings.png"))?;
+    // Nothing has activated the app here, which is when a panel would stay hidden.
+    settings.present();
+    if !settings.window.isVisible() || settings.window.hidesOnDeactivate() {
+        return Err("The settings window does not appear.".into());
+    }
+    settings.window.orderOut(None);
 
     // Badges are only checked for construction; they need another app's window.
     let targets = [Rect::new(100.0, 100.0, 80.0, 24.0)];

@@ -4,10 +4,10 @@ use super::{Controller, rect, window};
 use crate::{config::Config, hints::Rect};
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, runtime::Sel, sel};
 use objc2_app_kit::{
-    NSAlert, NSApplication, NSBezelStyle, NSButton, NSColor, NSImage, NSMenu, NSMenuItem,
-    NSModalResponse, NSPanel, NSStatusBar, NSStatusItem, NSTextField, NSVariableStatusItemLength,
-    NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectView,
-    NSWindowStyleMask,
+    NSAlert, NSApplication, NSBezelStyle, NSButton, NSColor, NSFloatingWindowLevel, NSImage,
+    NSMenu, NSMenuItem, NSModalResponse, NSPanel, NSStatusBar, NSStatusItem, NSTextField,
+    NSVariableStatusItemLength, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectView, NSWindowStyleMask,
 };
 use objc2_application_services::{
     AXIsProcessTrusted, AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt,
@@ -119,6 +119,9 @@ impl Settings {
         );
         panel.setTitle(&NSString::from_str("Indexer Settings"));
         panel.setTitlebarAppearsTransparent(true);
+        // Panels hide while their app is inactive, which a menu bar app often is.
+        panel.setHidesOnDeactivate(false);
+        panel.setLevel(NSFloatingWindowLevel);
 
         // The system menu material follows light and dark appearance.
         let backdrop =
@@ -182,12 +185,19 @@ impl Settings {
         }
     }
 
+    /// Puts the window on screen, whether or not macOS agreed to activate the app.
+    pub fn present(&self) {
+        self.window.center();
+        self.window.makeKeyAndOrderFront(None);
+        self.window.orderFrontRegardless();
+        self.window.makeFirstResponder(Some(&self.fields[0]));
+    }
+
     /// Runs the window until it is cancelled or a valid configuration is saved.
     pub fn run(&self, mtm: MainThreadMarker) -> Option<Config> {
         activate(mtm);
         let app = NSApplication::sharedApplication(mtm);
-        self.window.center();
-        self.window.makeFirstResponder(Some(&self.fields[0]));
+        self.present();
         loop {
             if app.runModalForWindow(&self.window) != SAVE_RESPONSE {
                 self.window.orderOut(None);

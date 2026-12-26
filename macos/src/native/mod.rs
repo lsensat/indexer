@@ -424,12 +424,24 @@ fn enable_permissions(mtm: MainThreadMarker) {
         app.connect_keyboard();
         app.tap.is_some()
     });
-    if connected != Some(true) {
+    if connected == Some(true) {
         ui::alert(
             mtm,
-            "Enable keyboard shortcuts",
-            "Allow Indexer in System Settings → Privacy & Security → Accessibility. If macOS requests Input Monitoring, allow it there too. Then quit and reopen Indexer.",
+            "Keyboard shortcuts are enabled",
+            "Indexer already has the permissions it needs.",
         );
+        return;
+    }
+    ui::alert(
+        mtm,
+        "Enable keyboard shortcuts",
+        "Allow Indexer in System Settings → Privacy & Security → Accessibility, which opens next. If Indexer is already listed, remove it and add it again. Then quit and reopen Indexer.",
+    );
+    let pane = NSString::from_str(
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+    );
+    if let Some(url) = NSURL::URLWithString(&pane) {
+        NSWorkspace::sharedWorkspace().openURL(&url);
     }
 }
 
