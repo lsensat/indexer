@@ -71,11 +71,12 @@ pub fn glob(pattern: &str, name: &str) -> bool {
     }
     true
 }
-use windows::Win32::Globalization::{
-    C3_DIACRITIC, C3_NONSPACING, CT_CTYPE3, GetStringTypeW, NormalizationD, NormalizeString,
-};
-
+/// Lowercases and removes accents, so that "Resume" finds "Résumé".
+#[cfg(windows)]
 pub fn fold(text: &str) -> String {
+    use windows::Win32::Globalization::{
+        C3_DIACRITIC, C3_NONSPACING, CT_CTYPE3, GetStringTypeW, NormalizationD, NormalizeString,
+    };
     if text.is_ascii() {
         return text.to_ascii_lowercase();
     }
@@ -107,6 +108,19 @@ pub fn fold(text: &str) -> String {
         })
         .collect();
     String::from_utf16_lossy(&stripped).to_lowercase()
+}
+
+/// Lowercases and removes accents, so that "Resume" finds "Résumé".
+#[cfg(not(windows))]
+pub fn fold(text: &str) -> String {
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    text.nfd()
+        .filter(|&character| !is_combining_mark(character))
+        .collect::<String>()
+        .to_lowercase()
 }
 
 #[cfg(test)]

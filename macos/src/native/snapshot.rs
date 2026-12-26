@@ -1,0 +1,64 @@
+//! `--snapshot <folder>` builds every window and saves it as a picture. CI runs it to
+//! check that the AppKit calls work and to show the layout, without any permission.
+
+use super::{Controller, launcher_window, overlay, ui};
+use crate::{config::Config, hints::Rect, launcher};
+use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSBitmapImageFileType, NSBox, NSBoxType, NSColor, NSTitlePosition, NSView, NSWindowOrderingMode,
+};
+use objc2_foundation::{NSDictionary, NSString};
+use std::path::{Path, PathBuf};
+
+pub fn save(mtm: MainThreadMarker, controller: &Controller, folder: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    let _status = ui::Status::new(mtm, controller);
+    ui::install_edit_menu(mtm);
+
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let apps = launcher::scan_apps(&launcher::application_roots(&home));
+    if apps.is_empty() {
+        return Err("No applications were found.".into());
+    }
+    println!("{} applications found", apps.len());
+    let items = launcher::results("sa", &apps, &[home.join("Documents/Sales report.pdf")]);
+    let icons: Vec<_> = items.iter().map(launcher_window::icon_for).collect();
+    let mut window = launcher_window::LauncherWindow::new(mtm, controller);
+    window.open(mtm);
+    window.show(mtm, &items, 0, &icons);
+    let content = window.panel.contentView().ok_or("No launcher view.")?;
+    window.field.setStringValue(&NSString::from_str("sa"));
+    write(mtm, &content, &folder.join("launcher.png"))?;
+    window.close();
+
+    let settings = ui::Settings::new(mtm, controller, &Config::default());
+    write(mtm, &settings.content, &folder.join("settings.png"))?;
+
+    // Badges are only checked for construction; they need another app's window.
+    let targets = [Rect::new(100.0, 100.0, 80.0, 24.0)];
+    let overlay = overlay::Overlay::show(mtm, &targets, &["A".to_owned()]);
+    println!("{} hint badge shown", overlay.len());
+    Ok(())
+}
+
+fn write(mtm: MainThreadMarker, view: &NSView, path: &Path) -> Result<(), String> {
+    // The blur behind the window is not drawn offscreen, so paint a plain backdrop.
+    let bounds = view.bounds();
+    let backdrop = NSBox::initWithFrame(NSBox::alloc(mtm), bounds);
+    backdrop.setBoxType(NSBoxType::Custom);
+    backdrop.setTitlePosition(NSTitlePosition::NoTitle);
+    backdrop.setBorderWidth(0.0);
+    backdrop.setFillColor(&NSColor::windowBackgroundColor());
+    view.addSubview_positioned_relativeTo(&backdrop, NSWindowOrderingMode::Below, None);
+    let bitmap = view
+        .bitmapImageRepForCachingDisplayInRect(bounds)
+        .ok_or("Could not create a bitmap.")?;
+    view.cacheDisplayInRect_toBitmapImageRep(bounds, &bitmap);
+    backdrop.removeFromSuperview();
+    let data = unsafe {
+        bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+    }
+    .ok_or("Could not encode the picture.")?;
+    std::fs::write(path, data.to_vec()).map_err(|error| error.to_string())?;
+    Ok(())
+}

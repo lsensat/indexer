@@ -1,4 +1,4 @@
-use crate::hint_labels;
+use indexer_core::hint_labels;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]

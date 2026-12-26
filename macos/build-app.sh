@@ -22,8 +22,8 @@ export MACOSX_DEPLOYMENT_TARGET=13.0
 dist="$mac_dir/dist"
 app="$dist/Indexer.app"
 
-cargo build --manifest-path "$mac_dir/Cargo.toml" --locked --offline --release \
-    --target "$target" --target-dir "$dist/build"
+cargo build --manifest-path "$mac_dir/Cargo.toml" --locked --release \
+    -p indexer-macos --target "$target" --target-dir "$dist/build"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$dist/build/$target/release/indexer-macos" "$app/Contents/MacOS/indexer-macos"
 install -m 644 "$mac_dir/resources/Info.plist" "$app/Contents/Info.plist"

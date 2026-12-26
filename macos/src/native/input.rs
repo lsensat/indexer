@@ -1,20 +1,32 @@
-use super::ffi::*;
-use crate::config::{Config, Key, MODIFIERS, SHIFT, Shortcut};
-use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
-use std::ptr;
+//! The global keyboard tap: shortcuts everywhere, and typed hint letters while hints show.
 
-const KEY_DOWN: u32 = 10;
-const KEY_UP: u32 = 11;
-const TAP_TIMEOUT: u32 = 0xffff_fffe;
-const TAP_USER_DISABLED: u32 = 0xffff_ffff;
-const AUTO_REPEAT: u32 = 8;
-const KEYCODE: u32 = 9;
-const DISMISS_EVENTS: [u32; 4] = [1, 3, 22, 25];
+use crate::config::{Config, Key, MODIFIERS, SHIFT, Shortcut};
+use objc2_core_foundation::{
+    CFData, CFMachPort, CFRetained, CFRunLoop, CFRunLoopSource, CFRunLoopSourceContext, CFString,
+    CFType, kCFRunLoopCommonModes,
+};
+use objc2_core_graphics::{
+    CGEvent, CGEventField, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
+    CGEventTapProxy, CGEventType,
+};
+use std::{
+    cell::RefCell,
+    collections::{HashSet, VecDeque},
+    ffi::c_void,
+    ptr::{self, NonNull},
+};
+
+const DISMISS_EVENTS: [CGEventType; 4] = [
+    CGEventType::LeftMouseDown,
+    CGEventType::RightMouseDown,
+    CGEventType::ScrollWheel,
+    CGEventType::OtherMouseDown,
+];
 
 #[derive(Clone, Copy)]
 pub enum Command {
     Toggle,
+    Launcher,
     Refresh,
     Dismiss,
     TapDisabled,
@@ -29,57 +41,59 @@ struct Input {
     muted: bool,
     swallowed: HashSet<u16>,
     queue: VecDeque<Command>,
-    action_source: Option<Cf>,
-    tap: Option<Cf>,
+    action_source: Option<CFRetained<CFRunLoopSource>>,
+    tap: Option<CFRetained<CFMachPort>>,
 }
 
 thread_local! {
     static INPUT: RefCell<Input> = RefCell::new(Input::default());
 }
 
-pub struct ActionSource(OwnedCf);
-
-impl ActionSource {
-    pub fn new(perform: unsafe extern "C" fn(Id)) -> Option<Self> {
-        let mut context = SourceContext::new(perform);
-        let source =
-            unsafe { OwnedCf::from_create(CFRunLoopSourceCreate(ptr::null(), 0, &mut context)) }?;
-        unsafe { CFRunLoopAddSource(CFRunLoopGetMain(), source.get(), kCFRunLoopCommonModes) };
-        INPUT.with_borrow_mut(|state| state.action_source = Some(source.get()));
-        Some(Self(source))
-    }
-}
-
-impl Drop for ActionSource {
-    fn drop(&mut self) {
-        INPUT.with_borrow_mut(|state| state.action_source = None);
-        unsafe { CFRunLoopRemoveSource(CFRunLoopGetMain(), self.0.get(), kCFRunLoopCommonModes) };
-    }
+/// Runs `perform` on the main loop after the tap callback has returned.
+pub fn install_action_source(perform: unsafe extern "C-unwind" fn(*mut c_void)) -> Option<()> {
+    let mut context = CFRunLoopSourceContext {
+        version: 0,
+        info: ptr::null_mut(),
+        retain: None,
+        release: None,
+        copyDescription: None,
+        equal: None,
+        hash: None,
+        schedule: None,
+        cancel: None,
+        perform: Some(perform),
+    };
+    let source = unsafe { CFRunLoopSource::new(None, 0, &mut context) }?;
+    CFRunLoop::main()?.add_source(Some(&source), unsafe { kCFRunLoopCommonModes });
+    INPUT.with_borrow_mut(|state| state.action_source = Some(source));
+    Some(())
 }
 
 pub struct Tap {
-    port: OwnedCf,
-    source: OwnedCf,
+    port: CFRetained<CFMachPort>,
+    source: CFRetained<CFRunLoopSource>,
 }
 
 impl Tap {
     pub fn install() -> Option<Self> {
-        let mask = [KEY_DOWN, KEY_UP]
+        let mask = [CGEventType::KeyDown, CGEventType::KeyUp]
             .into_iter()
             .chain(DISMISS_EVENTS)
-            .fold(0, |mask, event| mask | (1u64 << event));
+            .fold(0, |mask, event| mask | (1u64 << event.0));
         let port = unsafe {
-            // Session-level, at the beginning of the chain, with filtering enabled.
-            OwnedCf::from_create(CGEventTapCreate(1, 0, 0, mask, on_event, NIL))
+            CGEvent::tap_create(
+                CGEventTapLocation::SessionEventTap,
+                CGEventTapPlacement::HeadInsertEventTap,
+                CGEventTapOptions::Default,
+                mask,
+                Some(on_event),
+                ptr::null_mut(),
+            )
         }?;
-        let source = unsafe {
-            OwnedCf::from_create(CFMachPortCreateRunLoopSource(ptr::null(), port.get(), 0))
-        }?;
-        unsafe {
-            CFRunLoopAddSource(CFRunLoopGetMain(), source.get(), kCFRunLoopCommonModes);
-            CGEventTapEnable(port.get(), true);
-        }
-        INPUT.with_borrow_mut(|state| state.tap = Some(port.get()));
+        let source = CFMachPort::new_run_loop_source(None, Some(&port), 0)?;
+        CFRunLoop::main()?.add_source(Some(&source), unsafe { kCFRunLoopCommonModes });
+        CGEvent::tap_enable(&port, true);
+        INPUT.with_borrow_mut(|state| state.tap = Some(port.clone()));
         Some(Self { port, source })
     }
 }
@@ -87,11 +101,11 @@ impl Tap {
 impl Drop for Tap {
     fn drop(&mut self) {
         INPUT.with_borrow_mut(|state| state.tap = None);
-        unsafe {
-            CGEventTapEnable(self.port.get(), false);
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), self.source.get(), kCFRunLoopCommonModes);
-            CFMachPortInvalidate(self.port.get());
+        CGEvent::tap_enable(&self.port, false);
+        if let Some(main) = CFRunLoop::main() {
+            main.remove_source(Some(&self.source), unsafe { kCFRunLoopCommonModes });
         }
+        self.port.invalidate();
     }
 }
 
@@ -112,64 +126,77 @@ pub fn next_command() -> Option<Command> {
 }
 
 fn wake(state: &mut Input, command: Command) {
-    if let Some(source) = state.action_source {
+    if let Some(source) = &state.action_source {
         state.queue.push_back(command);
-        unsafe {
-            CFRunLoopSourceSignal(source);
-            CFRunLoopWakeUp(CFRunLoopGetMain());
+        source.signal();
+        if let Some(main) = CFRunLoop::main() {
+            main.wake_up();
         }
     }
 }
 
-unsafe extern "C" fn on_event(_: Id, kind: u32, event: Event, _: Id) -> Event {
+unsafe extern "C-unwind" fn on_event(
+    _: CGEventTapProxy,
+    kind: CGEventType,
+    event: NonNull<CGEvent>,
+    _: *mut c_void,
+) -> *mut CGEvent {
+    let pass = event.as_ptr();
+    let swallow = ptr::null_mut();
+    // SAFETY: the system keeps the event alive for the duration of the callback.
+    let event = unsafe { event.as_ref() };
     INPUT.with_borrow_mut(|state| {
-        if matches!(kind, TAP_TIMEOUT | TAP_USER_DISABLED) {
-            if kind == TAP_TIMEOUT
-                && let Some(tap) = state.tap
+        if matches!(
+            kind,
+            CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
+        ) {
+            if kind == CGEventType::TapDisabledByTimeout
+                && let Some(tap) = &state.tap
             {
-                unsafe { CGEventTapEnable(tap, true) };
+                CGEvent::tap_enable(tap, true);
             }
             state.swallowed.clear();
             state.active = false;
-            let command = if kind == TAP_USER_DISABLED {
+            let command = if kind == CGEventType::TapDisabledByUserInput {
                 Command::TapDisabled
             } else {
                 Command::Dismiss
             };
             wake(state, command);
-            return event;
-        }
-        if event.is_null() {
-            return event;
+            return pass;
         }
         if DISMISS_EVENTS.contains(&kind) {
             if state.active {
                 state.active = false;
                 wake(state, Command::Dismiss);
             }
-            return event;
+            return pass;
         }
 
-        let code = unsafe { CGEventGetIntegerValueField(event, KEYCODE) } as u16;
-        if kind == KEY_UP {
+        let code =
+            CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventKeycode) as u16;
+        if kind == CGEventType::KeyUp {
             return if state.swallowed.remove(&code) {
-                NIL
+                swallow
             } else {
-                event
+                pass
             };
         }
-        if kind != KEY_DOWN || state.muted {
-            return event;
+        if kind != CGEventType::KeyDown || state.muted {
+            return pass;
         }
         if state.swallowed.contains(&code)
-            && unsafe { CGEventGetIntegerValueField(event, AUTO_REPEAT) != 0 }
+            && CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventAutorepeat) != 0
         {
-            return NIL;
+            return swallow;
         }
 
-        let modifiers = unsafe { CGEventGetFlags(event) } & MODIFIERS;
+        let modifiers = CGEvent::flags(Some(event)).0 & MODIFIERS;
         let command = if matches_shortcut(state.config.activation, code, modifiers) {
             Some(Command::Toggle)
+        } else if matches_shortcut(state.config.launcher, code, modifiers) {
+            state.active = false;
+            Some(Command::Launcher)
         } else if !state.active {
             None
         } else if matches_shortcut(state.config.refresh, code, modifiers) {
@@ -185,22 +212,20 @@ unsafe extern "C" fn on_event(_: Id, kind: u32, event: Event, _: Id) -> Event {
         } else if code == 51 {
             Some(Command::Backspace)
         } else {
-            hint_letter(event)
-                .filter(|letter| state.config.alphabet.contains(*letter))
-                .map(Command::Letter)
-                .or_else(|| {
-                    state.swallowed.insert(code);
-                    None
-                })
+            let letter = hint_letter(event).filter(|&c| state.config.alphabet.contains(c));
+            if letter.is_none() {
+                state.swallowed.insert(code);
+            }
+            letter.map(Command::Letter)
         };
         if let Some(command) = command {
             state.swallowed.insert(code);
             wake(state, command);
         }
         if state.swallowed.contains(&code) {
-            NIL
+            swallow
         } else {
-            event
+            pass
         }
     })
 }
@@ -220,11 +245,16 @@ fn matches_shortcut(shortcut: Shortcut, code: u16, modifiers: u64) -> bool {
     }
 }
 
-fn hint_letter(event: Event) -> Option<char> {
+fn hint_letter(event: &CGEvent) -> Option<char> {
     let mut units = [0; 8];
     let mut count = 0;
     unsafe {
-        CGEventKeyboardGetUnicodeString(event, units.len() as u64, &mut count, units.as_mut_ptr())
+        CGEvent::keyboard_get_unicode_string(
+            Some(event),
+            units.len() as _,
+            &mut count,
+            units.as_mut_ptr(),
+        )
     };
     (count == 1).then(|| ascii_letter(units[0])).flatten()
 }
@@ -235,41 +265,63 @@ fn ascii_letter(unit: u16) -> Option<char> {
         .then(|| char::from(key.to_ascii_uppercase()))
 }
 
+// The keyboard layout functions live in Carbon, which has no objc2 bindings.
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    static kTISPropertyUnicodeKeyLayoutData: &'static CFString;
+    fn TISCopyCurrentKeyboardLayoutInputSource() -> *mut CFType;
+    fn TISCopyCurrentASCIICapableKeyboardLayoutInputSource() -> *mut CFType;
+    fn TISGetInputSourceProperty(source: &CFType, key: &CFString) -> *const CFData;
+    fn LMGetKbdType() -> u8;
+    fn UCKeyTranslate(
+        layout: *const u8,
+        code: u16,
+        action: u16,
+        modifiers: u32,
+        keyboard: u32,
+        options: u32,
+        dead_key: *mut u32,
+        capacity: usize,
+        length: *mut usize,
+        units: *mut u16,
+    ) -> i32;
+}
+
+/// The letter printed on this key in the current layout.
 fn base_letter(code: u16) -> Option<char> {
-    unsafe {
-        let source = OwnedCf::from_create(TISCopyCurrentKeyboardLayoutInputSource())?;
-        let data = TISGetInputSourceProperty(source.get(), kTISPropertyUnicodeKeyLayoutData);
-        let fallback;
-        let data = if data.is_null() {
-            fallback = OwnedCf::from_create(TISCopyCurrentASCIICapableKeyboardLayoutInputSource())?;
-            TISGetInputSourceProperty(fallback.get(), kTISPropertyUnicodeKeyLayoutData)
-        } else {
-            data
-        };
-        if data.is_null() {
-            return None;
-        }
-        let layout = CFDataGetBytePtr(data);
+    let letter = |source: *mut CFType| {
+        // SAFETY: a "copy" function hands over ownership of the input source.
+        let source = unsafe { CFRetained::from_raw(NonNull::new(source)?) };
+        let data = unsafe {
+            TISGetInputSourceProperty(&source, kTISPropertyUnicodeKeyLayoutData).as_ref()
+        }?;
+        let layout = data.byte_ptr();
         if layout.is_null() {
             return None;
         }
-        let mut length = 0;
-        let mut dead_key = 0;
-        let mut units = [0; 8];
-        let status = UCKeyTranslate(
-            layout,
-            code,
-            0,
-            0,
-            u32::from(LMGetKbdType()),
-            1,
-            &mut dead_key,
-            units.len(),
-            &mut length,
-            units.as_mut_ptr(),
-        );
-        (status == 0 && length == 1)
-            .then(|| ascii_letter(units[0]))
-            .flatten()
-    }
+        let (mut length, mut dead_key, mut units) = (0, 0, [0; 8]);
+        let status = unsafe {
+            UCKeyTranslate(
+                layout,
+                code,
+                0,
+                0,
+                u32::from(LMGetKbdType()),
+                1,
+                &mut dead_key,
+                units.len(),
+                &mut length,
+                units.as_mut_ptr(),
+            )
+        };
+        Some(
+            (status == 0 && length == 1)
+                .then(|| ascii_letter(units[0]))
+                .flatten(),
+        )
+    };
+    // Layouts without Unicode data fall back to the ASCII one.
+    letter(unsafe { TISCopyCurrentKeyboardLayoutInputSource() })
+        .or_else(|| letter(unsafe { TISCopyCurrentASCIICapableKeyboardLayoutInputSource() }))
+        .flatten()
 }

@@ -1,13 +1,9 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
-#[path = "../../src/hint_labels.rs"]
-mod hint_labels;
-
-#[cfg(any(target_os = "macos", feature = "check-native", test))]
 mod config;
-#[cfg(any(target_os = "macos", feature = "check-native", test))]
 mod hints;
-#[cfg(any(target_os = "macos", feature = "check-native"))]
+mod launcher;
+#[cfg(target_os = "macos")]
 mod native;
 
 #[cfg(target_os = "macos")]

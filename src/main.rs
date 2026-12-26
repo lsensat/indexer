@@ -1,8 +1,9 @@
 #![windows_subsystem = "windows"]
 #![allow(unsafe_op_in_unsafe_fn)]
 
+use indexer_core::{calculator, hint_labels, matching};
+
 mod apps;
-mod calculator;
 mod cloud_folders;
 mod config;
 mod credentials;
@@ -10,13 +11,11 @@ mod email_preview;
 mod files;
 mod gmail;
 mod gmail_auth;
-mod hint_labels;
 mod http;
 mod mail_app;
 mod mail_browser;
 mod mail_filter;
 mod mail_index;
-mod matching;
 mod messaging;
 mod microsoft_mail;
 mod outlook;

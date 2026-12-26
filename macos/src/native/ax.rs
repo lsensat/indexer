@@ -1,91 +1,81 @@
-use super::ffi::*;
+//! Reading and pressing the controls of the focused window through Accessibility.
+
 use crate::hints::{Rect, is_supported_app};
-use std::collections::HashSet;
-use std::ffi::CStr;
-use std::ptr;
-use std::time::{Duration, Instant};
+use objc2_app_kit::NSWorkspace;
+use objc2_application_services::{
+    AXCopyMultipleAttributeOptions, AXError, AXUIElement, AXValue, AXValueType,
+};
+use objc2_core_foundation::{
+    CFArray, CFBoolean, CFRetained, CFString, CFType, CGPoint, CGSize, kCFBooleanTrue,
+};
+use std::{
+    collections::HashSet,
+    ffi::c_void,
+    ptr::{self, NonNull},
+    time::{Duration, Instant},
+};
 
 const MAX_TARGETS: usize = 180;
 const MAX_NODES: usize = 1_800;
 const MAX_CHILDREN: usize = 1_000;
 const MAX_SCAN_TIME: Duration = Duration::from_millis(650);
 
-pub struct FrontApp {
-    pub pid: i32,
-    pub bundle: String,
-}
-
-pub fn front_app() -> Option<FrontApp> {
-    unsafe {
-        let workspace = msg!(class(c"NSWorkspace"), c"sharedWorkspace" => Id);
-        let app = msg!(workspace, c"frontmostApplication" => Id);
-        let bundle = msg!(app, c"bundleIdentifier" => Id);
-        let pid = msg!(app, c"processIdentifier" => i32);
-        if pid <= 0 {
-            return None;
-        }
-        let bundle = string(bundle.cast_const())?;
-        Some(FrontApp { pid, bundle })
-    }
+fn front_app() -> Option<(i32, String)> {
+    let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    let pid = app.processIdentifier();
+    let bundle = app.bundleIdentifier()?.to_string();
+    (pid > 0).then_some((pid, bundle))
 }
 
 pub struct Window {
-    app: OwnedCf,
-    element: OwnedCf,
+    app: CFRetained<AXUIElement>,
+    element: CFRetained<AXUIElement>,
     pub bounds: Rect,
-    pub pid: i32,
+    pid: i32,
 }
 
 impl Window {
     pub fn foreground() -> Result<Self, &'static str> {
-        let front = front_app().ok_or("No frontmost application was found.")?;
-        if !is_supported_app(&front.bundle) {
+        let (pid, bundle) = front_app().ok_or("No frontmost application was found.")?;
+        if !is_supported_app(&bundle) {
             return Err("Switch to Finder, Safari, or Brave to use hints.");
         }
-        let app = unsafe { OwnedCf::from_create(AXUIElementCreateApplication(front.pid)) }
-            .ok_or("Could not read the frontmost application.")?;
-        unsafe { AXUIElementSetMessagingTimeout(app.get(), 0.10) };
-        if front.bundle.starts_with("com.brave.Browser") {
+        let app = unsafe { AXUIElement::new_application(pid) };
+        unsafe { app.set_messaging_timeout(0.10) };
+        if bundle.starts_with("com.brave.Browser") {
             // Chromium builds the web accessibility tree on demand for assistive clients.
-            let key = OwnedCf::string(c"AXEnhancedUserInterface");
-            let enabled =
-                attribute(app.get(), c"AXEnhancedUserInterface").is_some_and(|value| unsafe {
-                    CFGetTypeID(value.get()) == CFBooleanGetTypeID()
-                        && CFBooleanGetValue(value.get()) != 0
-                });
-            if !enabled {
-                unsafe { AXUIElementSetAttributeValue(app.get(), key.get(), kCFBooleanTrue) };
+            let key = CFString::from_static_str("AXEnhancedUserInterface");
+            let enabled = attribute(&app, "AXEnhancedUserInterface")
+                .and_then(|value| value.downcast_ref::<CFBoolean>().map(CFBoolean::value))
+                .unwrap_or(false);
+            if !enabled && let Some(yes) = unsafe { kCFBooleanTrue } {
+                unsafe { app.set_attribute_value(&key, yes) };
             }
         }
         let element =
-            focused_window(app.get()).ok_or("Open a window in Finder, Safari, or Brave first.")?;
-        let bounds = element_bounds(element.get())
-            .ok_or("The current window did not expose its location.")?;
+            focused_window(&app).ok_or("Open a window in Finder, Safari, or Brave first.")?;
+        let bounds =
+            element_bounds(&element).ok_or("The current window did not expose its location.")?;
         Ok(Self {
             app,
             element,
             bounds,
-            pid: front.pid,
+            pid,
         })
     }
 
     pub fn still_focused(&self) -> bool {
-        front_app().is_some_and(|app| app.pid == self.pid)
-            && focused_window(self.app.get())
-                .is_some_and(|window| unsafe { CFEqual(window.get(), self.element.get()) != 0 })
+        front_app().is_some_and(|(pid, _)| pid == self.pid)
+            && focused_window(&self.app).is_some_and(|window| window == self.element)
     }
 
     pub fn targets(&self) -> Vec<Target> {
-        let role_and_frame = Names::new([c"AXRole", c"AXPosition", c"AXSize", c"AXEnabled"]);
-        let children = OwnedCf::string(c"AXChildren");
-        let visible = OwnedCf::string(c"AXVisibleChildren");
+        let names = ["AXRole", "AXPosition", "AXSize", "AXEnabled"].map(CFString::from_static_str);
+        let names = CFArray::from_retained_objects(&names);
         let start = Instant::now();
-        let mut stack = Vec::new();
-        let mut result = Vec::new();
+        let mut stack = vec![(self.element.clone(), self.bounds, 0)];
+        let mut result: Vec<Target> = Vec::new();
         let mut rectangles = HashSet::new();
-        if let Some(window) = unsafe { OwnedCf::retain(self.element.get()) } {
-            stack.push((window, self.bounds, 0));
-        }
 
         for _ in 0..MAX_NODES {
             if result.len() >= MAX_TARGETS || start.elapsed() >= MAX_SCAN_TIME {
@@ -94,23 +84,35 @@ impl Window {
             let Some((element, clip, depth)) = stack.pop() else {
                 break;
             };
-            let Some(values) = role_and_frame.read(element.get()) else {
+            let mut values: *const CFArray = ptr::null();
+            let status = unsafe {
+                element.copy_multiple_attribute_values(
+                    names.as_opaque(),
+                    AXCopyMultipleAttributeOptions(0),
+                    NonNull::from(&mut values),
+                )
+            };
+            let Some(values) = (status == AXError::Success)
+                .then(|| unsafe { adopt(values) })
+                .flatten()
+            else {
                 continue;
             };
-            let mut attrs = array(values.get());
-            let role = attrs.next().and_then(string).unwrap_or_default();
-            if matches!(role.as_str(), "AXMenuBar" | "AXMenuBarItem" | "AXTitleBar") {
+            let values = items(&values);
+            let role = values.first().and_then(|value| string(value));
+            let role = role.as_deref().unwrap_or_default();
+            if matches!(role, "AXMenuBar" | "AXMenuBarItem" | "AXTitleBar") {
                 continue;
             }
-            let frame = attributes_frame(attrs.next(), attrs.next());
-            let enabled = attrs.next().is_none_or(|value| unsafe {
-                CFGetTypeID(value) != CFBooleanGetTypeID() || CFBooleanGetValue(value) != 0
-            });
-            let role = role.as_str();
+            let frame = frame(values.get(1).map(|v| &**v), values.get(2).map(|v| &**v));
+            let enabled = values
+                .get(3)
+                .and_then(|value| value.downcast_ref::<CFBoolean>())
+                .is_none_or(CFBoolean::value);
             let visible_frame = frame.and_then(|frame| frame.intersection(clip));
             if let Some(bounds) = visible_frame
                 && enabled
-                && let Some(action) = control_action(element.get(), role)
+                && let Some(action) = control_action(&element, role)
             {
                 let key = [
                     bounds.origin.x,
@@ -121,7 +123,7 @@ impl Window {
                 .map(|px| px.round() as i32);
                 if rectangles.insert(key) {
                     result.push(Target {
-                        element: unsafe { OwnedCf::retain(element.get()) }.unwrap(),
+                        element: element.clone(),
                         bounds,
                         action,
                     });
@@ -148,13 +150,13 @@ impl Window {
                 continue;
             }
 
-            let descendants = direct_children(element.get(), visible.get())
-                .or_else(|| direct_children(element.get(), children.get()));
-            if let Some(descendants) = descendants {
-                let branch: Vec<_> = array(descendants.get())
+            let children = attribute(&element, "AXVisibleChildren")
+                .or_else(|| attribute(&element, "AXChildren"));
+            if let Some(children) = children.and_then(|value| value.downcast::<CFArray>().ok()) {
+                let branch: Vec<_> = items(&children)
+                    .into_iter()
                     .take(MAX_CHILDREN)
-                    .filter(|&value| unsafe { CFGetTypeID(value) == AXUIElementGetTypeID() })
-                    .filter_map(|value| unsafe { OwnedCf::retain(value) })
+                    .filter_map(|value| value.downcast::<AXUIElement>().ok())
                     .collect();
                 for child in branch.into_iter().rev() {
                     stack.push((child, next_clip, depth + 1));
@@ -172,36 +174,39 @@ impl Window {
 }
 
 pub struct Target {
-    element: OwnedCf,
+    element: CFRetained<AXUIElement>,
     pub bounds: Rect,
     action: Action,
 }
 
 #[derive(Clone, Copy)]
 enum Action {
-    Perform(&'static CStr),
-    Set(&'static CStr),
+    Perform(&'static str),
+    Set(&'static str),
 }
 
 impl Target {
     pub fn activate(&self) -> bool {
-        unsafe {
-            let status = match self.action {
-                Action::Perform(name) => {
-                    AXUIElementPerformAction(self.element.get(), OwnedCf::string(name).get())
+        let status = match self.action {
+            Action::Perform(name) => unsafe {
+                self.element
+                    .perform_action(&CFString::from_static_str(name))
+            },
+            Action::Set(name) => {
+                let Some(yes) = (unsafe { kCFBooleanTrue }) else {
+                    return false;
+                };
+                unsafe {
+                    self.element
+                        .set_attribute_value(&CFString::from_static_str(name), yes)
                 }
-                Action::Set(name) => AXUIElementSetAttributeValue(
-                    self.element.get(),
-                    OwnedCf::string(name).get(),
-                    kCFBooleanTrue,
-                ),
-            };
-            status == 0
-        }
+            }
+        };
+        status == AXError::Success
     }
 }
 
-fn control_action(element: Cf, role: &str) -> Option<Action> {
+fn control_action(element: &AXUIElement, role: &str) -> Option<Action> {
     let text_input = matches!(role, "AXTextField" | "AXTextArea" | "AXSearchField");
     let selectable = matches!(
         role,
@@ -226,111 +231,105 @@ fn control_action(element: Cf, role: &str) -> Option<Action> {
     if !(text_input || selectable || menu || control) {
         return None;
     }
-    if text_input && settable(element, c"AXFocused") {
-        return Some(Action::Set(c"AXFocused"));
+    if text_input && settable(element, "AXFocused") {
+        return Some(Action::Set("AXFocused"));
     }
 
-    let names = copied(|out| unsafe { AXUIElementCopyActionNames(element, out) });
-    let allowed = names
-        .as_ref()
-        .map(|names| array(names.get()).filter_map(string).collect::<Vec<_>>())
+    let mut names: *const CFArray = ptr::null();
+    let status = unsafe { element.copy_action_names(NonNull::from(&mut names)) };
+    let allowed: Vec<_> = (status == AXError::Success)
+        .then(|| unsafe { adopt(names) })
+        .flatten()
+        .map(|names| {
+            items(&names)
+                .iter()
+                .filter_map(|name| string(name))
+                .collect()
+        })
         .unwrap_or_default();
     for (name, supported) in [
-        (c"AXPress", true),
-        (c"AXOpen", selectable),
-        (c"AXPick", selectable || menu),
-        (c"AXShowMenu", menu),
+        ("AXPress", true),
+        ("AXOpen", selectable),
+        ("AXPick", selectable || menu),
+        ("AXShowMenu", menu),
     ] {
-        if supported
-            && allowed
-                .iter()
-                .any(|change| change.as_bytes() == name.to_bytes())
-        {
+        if supported && allowed.iter().any(|action| action == name) {
             return Some(Action::Perform(name));
         }
     }
-    if selectable && settable(element, c"AXSelected") {
-        return Some(Action::Set(c"AXSelected"));
+    if selectable && settable(element, "AXSelected") {
+        return Some(Action::Set("AXSelected"));
     }
-    if (text_input || matches!(role, "AXComboBox" | "AXTab")) && settable(element, c"AXFocused") {
-        return Some(Action::Set(c"AXFocused"));
+    if (text_input || matches!(role, "AXComboBox" | "AXTab")) && settable(element, "AXFocused") {
+        return Some(Action::Set("AXFocused"));
     }
     None
 }
 
-fn settable(element: Cf, name: &CStr) -> bool {
+fn settable(element: &AXUIElement, name: &'static str) -> bool {
     let mut supported = 0;
-    unsafe {
-        AXUIElementIsAttributeSettable(element, OwnedCf::string(name).get(), &mut supported) == 0
-            && supported != 0
-    }
+    let status = unsafe {
+        element.is_attribute_settable(
+            &CFString::from_static_str(name),
+            NonNull::from(&mut supported),
+        )
+    };
+    status == AXError::Success && supported != 0
 }
 
-fn copied(get: impl FnOnce(*mut Cf) -> AxError) -> Option<OwnedCf> {
-    let mut value = ptr::null();
-    (get(&mut value) == 0)
-        .then(|| unsafe { OwnedCf::from_create(value) })
+/// Takes ownership of a value returned by a Core Foundation "copy" function.
+unsafe fn adopt<T: objc2_core_foundation::Type>(value: *const T) -> Option<CFRetained<T>> {
+    NonNull::new(value.cast_mut()).map(|value| unsafe { CFRetained::from_raw(value) })
+}
+
+fn items(array: &CFArray) -> Vec<CFRetained<CFType>> {
+    // SAFETY: Accessibility arrays hold Core Foundation objects.
+    unsafe { array.cast_unchecked::<CFType>() }.to_vec()
+}
+
+fn string(value: &CFType) -> Option<String> {
+    value.downcast_ref::<CFString>().map(ToString::to_string)
+}
+
+fn attribute(element: &AXUIElement, name: &'static str) -> Option<CFRetained<CFType>> {
+    let mut value: *const CFType = ptr::null();
+    let status = unsafe {
+        element.copy_attribute_value(&CFString::from_static_str(name), NonNull::from(&mut value))
+    };
+    (status == AXError::Success)
+        .then(|| unsafe { adopt(value) })
         .flatten()
 }
 
-fn attribute(element: Cf, name: &CStr) -> Option<OwnedCf> {
-    let key = OwnedCf::string(name);
-    copied(|out| unsafe { AXUIElementCopyAttributeValue(element, key.get(), out) })
+fn focused_window(app: &AXUIElement) -> Option<CFRetained<AXUIElement>> {
+    attribute(app, "AXFocusedWindow")
+        .or_else(|| attribute(app, "AXMainWindow"))
+        .and_then(|window| window.downcast::<AXUIElement>().ok())
 }
 
-fn focused_window(app: Cf) -> Option<OwnedCf> {
-    attribute(app, c"AXFocusedWindow").or_else(|| attribute(app, c"AXMainWindow"))
+fn ax_value<T>(value: &CFType, kind: AXValueType, result: &mut T) -> bool {
+    value.downcast_ref::<AXValue>().is_some_and(|value| {
+        // SAFETY: each caller passes the type that matches `kind`.
+        unsafe { value.value(kind, NonNull::from(result).cast::<c_void>()) }
+    })
 }
 
-fn direct_children(element: Cf, key: Cf) -> Option<OwnedCf> {
-    copied(|out| unsafe { AXUIElementCopyAttributeValue(element, key, out) })
-}
-
-fn attributes_frame(position: Option<Cf>, dimensions: Option<Cf>) -> Option<Rect> {
-    let origin = position.and_then(point)?;
-    let size = dimensions.and_then(size)?;
-    (origin.x.is_finite()
+fn frame(position: Option<&CFType>, dimensions: Option<&CFType>) -> Option<Rect> {
+    let mut origin = CGPoint::default();
+    let mut size = CGSize::default();
+    (ax_value(position?, AXValueType::CGPoint, &mut origin)
+        && ax_value(dimensions?, AXValueType::CGSize, &mut size)
+        && origin.x.is_finite()
         && origin.y.is_finite()
         && size.width.is_finite()
         && size.height.is_finite()
         && size.width > 1.0
         && size.height > 1.0)
-        .then_some(Rect { origin, size })
+        .then(|| Rect::new(origin.x, origin.y, size.width, size.height))
 }
 
-fn element_bounds(element: Cf) -> Option<Rect> {
-    let position = attribute(element, c"AXPosition")?;
-    let size = attribute(element, c"AXSize")?;
-    attributes_frame(Some(position.get()), Some(size.get()))
-}
-
-struct Names {
-    values: OwnedCf,
-    _members: Vec<OwnedCf>,
-}
-
-impl Names {
-    fn new<const N: usize>(names: [&CStr; N]) -> Self {
-        let members: Vec<_> = names.into_iter().map(OwnedCf::string).collect();
-        let pointers: Vec<_> = members.iter().map(OwnedCf::get).collect();
-        let values = unsafe {
-            OwnedCf::from_create(CFArrayCreate(
-                ptr::null(),
-                pointers.as_ptr(),
-                N as isize,
-                ptr::null(),
-            ))
-        }
-        .unwrap();
-        Self {
-            values,
-            _members: members,
-        }
-    }
-
-    fn read(&self, element: Cf) -> Option<OwnedCf> {
-        copied(|out| unsafe {
-            AXUIElementCopyMultipleAttributeValues(element, self.values.get(), 0, out)
-        })
-    }
+fn element_bounds(element: &AXUIElement) -> Option<Rect> {
+    let position = attribute(element, "AXPosition")?;
+    let size = attribute(element, "AXSize")?;
+    frame(Some(&position), Some(&size))
 }

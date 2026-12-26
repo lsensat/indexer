@@ -92,6 +92,7 @@ impl fmt::Display for Shortcut {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub activation: Shortcut,
+    pub launcher: Shortcut,
     pub refresh: Shortcut,
     pub alphabet: String,
 }
@@ -101,6 +102,10 @@ impl Default for Config {
         Self {
             activation: Shortcut {
                 modifiers: CONTROL | SHIFT,
+                key: Key::Space,
+            },
+            launcher: Shortcut {
+                modifiers: OPTION,
                 key: Key::Space,
             },
             refresh: Shortcut {
@@ -113,13 +118,20 @@ impl Default for Config {
 }
 
 impl Config {
-    pub fn from_fields(activation: &str, refresh: &str, alphabet: &str) -> Result<Self, String> {
+    pub fn from_fields(
+        activation: &str,
+        launcher: &str,
+        refresh: &str,
+        alphabet: &str,
+    ) -> Result<Self, String> {
         let activation = Shortcut::parse(activation, true)
             .map_err(|error| format!("Activate hints. {error}"))?;
+        let launcher = Shortcut::parse(launcher, true)
+            .map_err(|error| format!("Open the launcher. {error}"))?;
         let refresh =
             Shortcut::parse(refresh, false).map_err(|error| format!("Refresh hints. {error}"))?;
-        if activation == refresh {
-            return Err("Choose different shortcuts for activation and refresh.".into());
+        if activation == refresh || activation == launcher || launcher == refresh {
+            return Err("Choose a different shortcut for each action.".into());
         }
         let alphabet = alphabet.trim().to_ascii_uppercase();
         let mut seen = [false; 26];
@@ -133,6 +145,7 @@ impl Config {
         }
         Ok(Self {
             activation,
+            launcher,
             refresh,
             alphabet,
         })
@@ -141,8 +154,10 @@ impl Config {
     fn parse(text: &str) -> Result<Self, String> {
         let defaults = Self::default();
         let default_activation = defaults.activation.to_string();
+        let default_launcher = defaults.launcher.to_string();
         let default_refresh = defaults.refresh.to_string();
         let mut activation = default_activation.as_str();
+        let mut launcher = default_launcher.as_str();
         let mut refresh = default_refresh.as_str();
         let mut alphabet = defaults.alphabet.as_str();
         for line in text.lines().map(str::trim) {
@@ -154,18 +169,19 @@ impl Config {
                 .ok_or("Expected a setting followed by '='.")?;
             match field.trim() {
                 "activate" => activation = value.trim(),
+                "launcher" => launcher = value.trim(),
                 "refresh" => refresh = value.trim(),
                 "hint_letters" => alphabet = value.trim(),
                 _ => return Err(format!("Unknown settings field '{}'.", field.trim())),
             }
         }
-        Self::from_fields(activation, refresh, alphabet)
+        Self::from_fields(activation, launcher, refresh, alphabet)
     }
 
     fn serialize(&self) -> String {
         format!(
-            "activate={}\nrefresh={}\nhint_letters={}\n",
-            self.activation, self.refresh, self.alphabet
+            "activate={}\nlauncher={}\nrefresh={}\nhint_letters={}\n",
+            self.activation, self.launcher, self.refresh, self.alphabet
         )
     }
 }
@@ -200,7 +216,8 @@ mod tests {
 
     #[test]
     fn customizable_chords_and_alphabet_round_trip() {
-        let config = Config::from_fields("cmd+alt+H", "Ctrl+Shift+F8", "asdfghjkl").unwrap();
+        let config =
+            Config::from_fields("cmd+alt+H", "cmd+Space", "Ctrl+Shift+F8", "asdfghjkl").unwrap();
         assert_eq!(
             config.activation,
             Shortcut {
@@ -230,7 +247,8 @@ mod tests {
             ("Ctrl+H", "F5", "ASDFGHHA"),
             ("Ctrl+H", "F5", "ASDFG"),
         ] {
-            assert!(Config::from_fields(activate, refresh, letters).is_err());
+            assert!(Config::from_fields(activate, "Alt+Space", refresh, letters).is_err());
         }
+        assert!(Config::from_fields("Ctrl+H", "Ctrl+H", "F5", "ASDFGH").is_err());
     }
 }

@@ -1,0 +1,14 @@
+[package]
+name = "indexer-core"
+version = "0.1.0"
+edition = "2024"
+description = "Platform-independent logic shared by the Windows and macOS apps"
+publish = false
+
+[dependencies]
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Globalization"] }
+
+[target.'cfg(not(windows))'.dependencies]
+unicode-normalization = "0.1"

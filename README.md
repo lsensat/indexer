@@ -1,6 +1,6 @@
 # Indexer for Windows
 
-A separate [native macOS prototype](macos/README.md) provides Finder, Safari, and Brave keyboard hints.
+An early [macOS app](macos/README.md) provides a launcher and Finder, Safari, and Brave keyboard hints.
 
 Indexer is a Rust tray app that puts keyboard hints over accessible controls in
 the active Windows 11 window.
