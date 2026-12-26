@@ -1,0 +1,14 @@
+[package]
+name = "indexer-macos"
+version = "0.1.0"
+edition = "2024"
+description = "Native keyboard hints for the focused macOS window"
+publish = false
+
+[features]
+check-native = []
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+panic = "abort"
