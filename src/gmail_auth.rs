@@ -1,7 +1,7 @@
 use crate::{
     apps, config,
     credentials::{load_account, save_account},
-    http::{Connection, HttpError, form, unescape_bytes},
+    http::{AccessToken, Connection, HttpError, form, unescape_bytes},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -106,7 +106,7 @@ pub fn authorize(owner: isize, path: &Path) -> Result<(Account, String)> {
         return Err("Read-only Gmail access was not granted.".into());
     }
     let access = required(&tokens, "access_token")?.to_owned();
-    let profile = Api::new(&access)?
+    let profile = Api::new(access.clone(), || Err("Sign-in is in progress.".into()))?
         .get("/profile")
         .map_err(|e| e.to_string())?;
     let account = Account {
@@ -293,26 +293,24 @@ pub fn decode_base64(value: &str) -> Option<Vec<u8>> {
     (bits != 6 && carry == 0).then_some(decoded)
 }
 
-pub struct Api<'a> {
+pub struct Api {
     connection: Connection,
-    access: &'a str,
+    access: AccessToken,
 }
 
-impl<'a> Api<'a> {
-    pub fn new(access: &'a str) -> Result<Self> {
-        if !access.bytes().all(|byte| byte.is_ascii_graphic()) {
-            return Err("Google returned an invalid access token.".into());
-        }
+impl Api {
+    pub fn new(access: String, renew: impl Fn() -> Result<String> + 'static) -> Result<Self> {
+        let access = AccessToken::new(access)
+            .ok_or("Google returned an invalid access token.")?
+            .renewable(renew);
         let connection = Connection::new(w!("gmail.googleapis.com")).map_err(|e| e.to_string())?;
         Ok(Self { connection, access })
     }
 
     pub fn get(&self, path: &str) -> std::result::Result<Value, HttpError> {
-        self.connection.request(
-            &format!("/gmail/v1/users/me{path}"),
-            Some(self.access),
-            None,
-        )
+        let path = format!("/gmail/v1/users/me{path}");
+        self.access
+            .send(|access| self.connection.request(&path, Some(access), None))
     }
 }
 

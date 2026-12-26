@@ -1,7 +1,7 @@
 use crate::{
     config, credentials, gmail,
     gmail_auth::{self, Result},
-    http::{Connection, HttpError, escape, form},
+    http::{AccessToken, Connection, HttpError, escape, form},
     mail_filter::Query,
     mail_index::Search,
     outlook::{Message, Preview},
@@ -213,25 +213,31 @@ fn index_status(account: &Account) -> Result<String> {
     ))
 }
 
-struct Graph<'a> {
+struct Graph {
     connection: Connection,
-    token: &'a str,
+    token: AccessToken,
 }
 
-impl<'a> Graph<'a> {
-    fn new(token: &'a str) -> Result<Self> {
-        if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
-            return Err("Microsoft returned an invalid access token.".into());
-        }
+impl Graph {
+    fn new(token: &str) -> Result<Self> {
+        let token =
+            AccessToken::new(token.into()).ok_or("Microsoft returned an invalid access token.")?;
         Ok(Self {
             connection: Connection::new(w!("graph.microsoft.com")).map_err(|e| e.to_string())?,
             token,
         })
     }
 
+    fn renewing(mut self, renew: impl Fn() -> Result<String> + 'static) -> Self {
+        self.token = self.token.renewable(renew);
+        self
+    }
+
     fn get(&self, path: &str) -> std::result::Result<Value, HttpError> {
-        self.connection
-            .request_with_headers(path, Some(self.token), None, GRAPH_HEADERS)
+        self.token.send(|token| {
+            self.connection
+                .request_with_headers(path, Some(token), None, GRAPH_HEADERS)
+        })
     }
 }
 
@@ -252,7 +258,7 @@ pub fn sync(cancelled: impl Fn() -> bool, progress: impl Fn(usize)) -> Result<St
     progress(0);
     let mut account = Account::load()?;
     let access = account.access()?;
-    let graph = Graph::new(&access)?;
+    let graph = Graph::new(&access)?.renewing(|| Account::load()?.access());
     let db = database(true)?;
     let folders = list_folders(&graph, &cancelled)?;
     let known = {
@@ -291,7 +297,7 @@ pub fn sync(cancelled: impl Fn() -> bool, progress: impl Fn(usize)) -> Result<St
     Ok(status)
 }
 
-fn list_folders(graph: &Graph<'_>, cancelled: &impl Fn() -> bool) -> Result<HashSet<String>> {
+fn list_folders(graph: &Graph, cancelled: &impl Fn() -> bool) -> Result<HashSet<String>> {
     let mut pages = vec!["/v1.0/me/mailFolders?$select=id,childFolderCount&$top=100".to_owned()];
     let mut folders = HashSet::new();
     while let Some(path) = pages.pop() {
@@ -317,7 +323,7 @@ fn list_folders(graph: &Graph<'_>, cancelled: &impl Fn() -> bool) -> Result<Hash
 
 fn sync_folder(
     db: &Database,
-    graph: &Graph<'_>,
+    graph: &Graph,
     account: &str,
     folder: &str,
     cancelled: &impl Fn() -> bool,
