@@ -2034,10 +2034,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                 }
                 id if (CLOUD_BROWSE..CLOUD_BROWSE + Provider::ALL.len()).contains(&id) => {
                     let edit = SettingsPage::CloudFolders.id(CLOUD_PATH + id - CLOUD_BROWSE);
-                    if let Some(path) = pick_local_folder(hwnd) {
-                        if let Ok(edit) = GetDlgItem(Some(hwnd), edit as i32) {
-                            set_text(edit, &path.to_string_lossy());
-                        }
+                    if let Some(path) = pick_local_folder(hwnd)
+                        && let Ok(edit) = GetDlgItem(Some(hwnd), edit as i32)
+                    {
+                        set_text(edit, &path.to_string_lossy());
                     }
                 }
                 LIST_INBOXES => post_owner(hwnd, OUTLOOK_INBOXES, 0),
@@ -2124,17 +2124,17 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                 }
                 IMPORT_YAML | EXPORT_YAML => {
                     let save = id == EXPORT_YAML;
-                    if let Some(path) = profile_path(hwnd, save) {
-                        if let Ok(owner) = GetWindow(hwnd, GW_OWNER) {
-                            PROFILE_PATH.replace(Some(path));
-                            SendMessageW(
-                                owner,
-                                if save { PROFILE_EXPORT } else { PROFILE_IMPORT },
-                                Some(WPARAM(hwnd.0 as usize)),
-                                None,
-                            );
-                            PROFILE_PATH.take();
-                        }
+                    if let Some(path) = profile_path(hwnd, save)
+                        && let Ok(owner) = GetWindow(hwnd, GW_OWNER)
+                    {
+                        PROFILE_PATH.replace(Some(path));
+                        SendMessageW(
+                            owner,
+                            if save { PROFILE_EXPORT } else { PROFILE_IMPORT },
+                            Some(WPARAM(hwnd.0 as usize)),
+                            None,
+                        );
+                        PROFILE_PATH.take();
                     }
                 }
                 _ => {}

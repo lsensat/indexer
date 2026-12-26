@@ -446,72 +446,6 @@ pub fn search(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{cell::Cell, path::Path, sync::Mutex};
-
-    #[test]
-    fn combined_search_runs_both_sources_and_keeps_healthy_results() {
-        let (started, waiting) = mpsc::channel();
-        let waiting = Mutex::new(waiting);
-        let matches = search_sources(&Source::ALL, |source| {
-            if source == Source::Teams {
-                started.send(()).unwrap();
-                return Err("Could not read the Teams index.".into());
-            }
-            waiting
-                .lock()
-                .unwrap()
-                .recv_timeout(Duration::from_secs(2))
-                .unwrap();
-
-            let db = Database::connect(Path::new(":memory:"), true)?;
-            db.execute(SCHEMA)?;
-            db.execute(
-                c"INSERT INTO message VALUES
-                ('general','1','Réunion publique','Laura','General',50,'1'),
-                ('general','2','Réunion publique','Laura','General',75,'2'),
-                ('general','3','Réunion privée','Laura','General',80,'3')",
-            )?;
-            sync_store::initialize(&db)?;
-            let terms = mail_filter::search_terms("laura \"reunion publique\"", true);
-            read_messages(&db, source, &terms, &|| false)
-        })
-        .unwrap();
-        assert_eq!(matches.unavailable, [Source::Teams]);
-        assert_eq!(
-            matches
-                .messages
-                .iter()
-                .map(|message| message.sent)
-                .collect::<Vec<_>>(),
-            [75, 50]
-        );
-        assert!(!matches.capped);
-    }
-
-    #[test]
-    fn sqlite_can_cancel_a_long_scan_without_affecting_the_next_query() {
-        let db = Database::connect(Path::new(":memory:"), true).unwrap();
-        let hits = Cell::new(0);
-        let should_cancel = || {
-            hits.set(hits.get() + 1);
-            hits.get() >= 2
-        };
-        let interrupted = db.with_cancellation(&should_cancel, || {
-            db.prepare(
-                c"WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL
-                SELECT i+1 FROM seq WHERE i<1000000) SELECT sum(i) FROM seq",
-            )?
-            .next()
-        });
-        assert!(interrupted.is_err());
-        assert_eq!(hits.get(), 2);
-        assert!(db.prepare(c"SELECT 1").unwrap().next().unwrap());
-    }
-}
-
 enum Action {
     Enabled(u64, bool),
     Connect(u64, Registration),
@@ -664,5 +598,71 @@ impl Worker {
 
     pub fn refresh(&self) {
         let _ = self.commands.send(Action::Refresh);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, path::Path, sync::Mutex};
+
+    #[test]
+    fn combined_search_runs_both_sources_and_keeps_healthy_results() {
+        let (started, waiting) = mpsc::channel();
+        let waiting = Mutex::new(waiting);
+        let matches = search_sources(&Source::ALL, |source| {
+            if source == Source::Teams {
+                started.send(()).unwrap();
+                return Err("Could not read the Teams index.".into());
+            }
+            waiting
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap();
+
+            let db = Database::connect(Path::new(":memory:"), true)?;
+            db.execute(SCHEMA)?;
+            db.execute(
+                c"INSERT INTO message VALUES
+                ('general','1','Réunion publique','Laura','General',50,'1'),
+                ('general','2','Réunion publique','Laura','General',75,'2'),
+                ('general','3','Réunion privée','Laura','General',80,'3')",
+            )?;
+            sync_store::initialize(&db)?;
+            let terms = mail_filter::search_terms("laura \"reunion publique\"", true);
+            read_messages(&db, source, &terms, &|| false)
+        })
+        .unwrap();
+        assert_eq!(matches.unavailable, [Source::Teams]);
+        assert_eq!(
+            matches
+                .messages
+                .iter()
+                .map(|message| message.sent)
+                .collect::<Vec<_>>(),
+            [75, 50]
+        );
+        assert!(!matches.capped);
+    }
+
+    #[test]
+    fn sqlite_can_cancel_a_long_scan_without_affecting_the_next_query() {
+        let db = Database::connect(Path::new(":memory:"), true).unwrap();
+        let hits = Cell::new(0);
+        let should_cancel = || {
+            hits.set(hits.get() + 1);
+            hits.get() >= 2
+        };
+        let interrupted = db.with_cancellation(&should_cancel, || {
+            db.prepare(
+                c"WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL
+                SELECT i+1 FROM seq WHERE i<1000000) SELECT sum(i) FROM seq",
+            )?
+            .next()
+        });
+        assert!(interrupted.is_err());
+        assert_eq!(hits.get(), 2);
+        assert!(db.prepare(c"SELECT 1").unwrap().next().unwrap());
     }
 }

@@ -465,7 +465,7 @@ unsafe fn act(
     }
     let visible =
         intersect(element.CurrentBoundingRectangle()?, target.bounds).ok_or_else(unavailable)?;
-    if element.CurrentName()?.to_string() != target.name
+    if element.CurrentName()? != target.name
         || active.load(Ordering::Acquire) != id
         || GetForegroundWindow() != window
     {

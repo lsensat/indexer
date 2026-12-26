@@ -71,29 +71,6 @@ pub fn glob(pattern: &str, name: &str) -> bool {
     }
     true
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn accent_folding_handles_combining_marks_and_different_letters() {
-        assert_eq!(fold("Í i\u{301} Ä ä Ñ Ç Ø"), "i i a a n c ø");
-        assert_eq!(
-            score("Résumé", "Resume.pdf", false),
-            score("resume", "Re\u{301}sume\u{301}.pdf", false)
-        );
-        assert!(score("*nunez*.pdf", "Envío-Núñez.pdf", false).is_some());
-    }
-    #[test]
-    fn wildcard_matches_extensions_and_keeps_literal_segments_ordered() {
-        assert!(score("*.pdf", "Informe.PDF", false).is_some());
-        assert!(score("**.exe", "Indexer.exe", false).is_some());
-        assert!(score("*", "README", false).is_some());
-        assert!(score("draft *final*.pdf", "draft-2026-final-v2.pdf", false).is_some());
-        assert!(score("*.pdf", "foo.pdf.exe", false).is_none());
-        assert!(!glob("a*b*c", "acb"));
-    }
-}
 use windows::Win32::Globalization::{
     C3_DIACRITIC, C3_NONSPACING, CT_CTYPE3, GetStringTypeW, NormalizationD, NormalizeString,
 };
@@ -130,4 +107,27 @@ pub fn fold(text: &str) -> String {
         })
         .collect();
     String::from_utf16_lossy(&stripped).to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn accent_folding_handles_combining_marks_and_different_letters() {
+        assert_eq!(fold("Í i\u{301} Ä ä Ñ Ç Ø"), "i i a a n c ø");
+        assert_eq!(
+            score("Résumé", "Resume.pdf", false),
+            score("resume", "Re\u{301}sume\u{301}.pdf", false)
+        );
+        assert!(score("*nunez*.pdf", "Envío-Núñez.pdf", false).is_some());
+    }
+    #[test]
+    fn wildcard_matches_extensions_and_keeps_literal_segments_ordered() {
+        assert!(score("*.pdf", "Informe.PDF", false).is_some());
+        assert!(score("**.exe", "Indexer.exe", false).is_some());
+        assert!(score("*", "README", false).is_some());
+        assert!(score("draft *final*.pdf", "draft-2026-final-v2.pdf", false).is_some());
+        assert!(score("*.pdf", "foo.pdf.exe", false).is_none());
+        assert!(!glob("a*b*c", "acb"));
+    }
 }

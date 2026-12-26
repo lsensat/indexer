@@ -123,14 +123,17 @@ pub unsafe fn inbox_names() -> Result<Vec<String>> {
 pub(crate) unsafe fn configured_stores(
     names: &[String],
     cancelled: &impl Fn() -> bool,
-) -> Result<Vec<Option<(IDispatch, String)>>> {
+) -> Result<FolderList> {
     selected_stores(&session()?, names, cancelled)
 }
+
+/// Folders with their names; `None` entries could not be opened.
+type FolderList = Vec<Option<(IDispatch, String)>>;
 
 pub(crate) unsafe fn running_stores(
     names: &[String],
     cancelled: &impl Fn() -> bool,
-) -> Result<Option<Vec<Option<(IDispatch, String)>>>> {
+) -> Result<Option<FolderList>> {
     let class = CLSIDFromProgID(w!("Outlook.Application"))?;
     let mut object = None;
     if GetActiveObject(&class, None, &mut object).is_err() {
@@ -148,7 +151,7 @@ unsafe fn selected_stores(
     session: &IDispatch,
     names: &[String],
     cancelled: &impl Fn() -> bool,
-) -> Result<Vec<Option<(IDispatch, String)>>> {
+) -> Result<FolderList> {
     let stores = IDispatch::try_from(&get(session, w!("Stores"))?)?;
     let count = i32::try_from(&get(&stores, w!("Count"))?)?;
     let names: Vec<_> = names.iter().map(|name| name.to_lowercase()).collect();
@@ -603,6 +606,8 @@ unsafe fn visit_array_columns<const COLUMNS: usize>(
     Ok(rows)
 }
 
+// Each argument is a separate piece of the Outlook row context.
+#[allow(clippy::too_many_arguments)]
 unsafe fn read_table(
     table: &IDispatch,
     store_id: &str,
@@ -722,7 +727,7 @@ unsafe fn date_value(value: &VARIANT) -> f64 {
 
 unsafe fn attachment_flag(value: &VARIANT) -> Option<bool> {
     let data = &*value.Anonymous.Anonymous;
-    (data.vt == VT_BOOL).then(|| data.Anonymous.boolVal.0 != 0)
+    (data.vt == VT_BOOL).then_some(data.Anonymous.boolVal.0 != 0)
 }
 
 fn received_label(date: f64) -> String {

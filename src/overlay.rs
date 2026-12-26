@@ -440,47 +440,6 @@ fn hint_position(
     fallback
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hint_prefers_the_right_edge_without_covering_controls() {
-        let canvas = rect(0, 0, 400, 200);
-        let target = rect(100, 40, 160, 60);
-        assert_eq!(
-            hint_position(canvas, target, 20, 18, 2, &[target], &[]),
-            rect(162, 40, 182, 58)
-        );
-        let neighbor = rect(162, 35, 200, 65);
-        assert_eq!(
-            hint_position(canvas, target, 20, 18, 2, &[target, neighbor], &[]),
-            rect(78, 40, 98, 58)
-        );
-    }
-
-    #[test]
-    fn screen_edge_and_crowded_area_keep_badges_visible() {
-        let canvas = rect(0, 0, 100, 80);
-        let target = rect(80, 0, 100, 20);
-        let badge = hint_position(canvas, target, 20, 18, 2, &[target], &[]);
-        assert_eq!(badge, rect(58, 0, 78, 18));
-        let blocked = rect(58, 0, 78, 18);
-        let badge = hint_position(canvas, target, 20, 18, 2, &[target, blocked], &[blocked]);
-        assert_eq!(intersect(canvas, badge), Some(badge));
-        assert_eq!(intersect(blocked, badge), None);
-    }
-
-    #[test]
-    fn status_bar_keeps_shortcut_legend_on_its_own_line() {
-        let single = status_bar(800, 600, "Hints", 96, false);
-        let two = status_bar(800, 600, "Hints\n1 Outlook    2 Link", 96, false);
-        assert!(two.bottom - two.top > single.bottom - single.top);
-        assert!(two.right - two.left > single.right - single.left);
-        assert_eq!(two.bottom, single.bottom);
-    }
-}
-
 fn badge_size(length: usize, hint_size: i32) -> (i32, i32) {
     (12 + (hint_size * 4 / 7) * length as i32, hint_size + 6)
 }
@@ -569,4 +528,45 @@ pub fn wide(text: &str) -> Vec<u16> {
 
 pub unsafe fn set_text(window: HWND, text: &str) {
     let _ = SetWindowTextW(window, PCWSTR(wide(text).as_ptr()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hint_prefers_the_right_edge_without_covering_controls() {
+        let canvas = rect(0, 0, 400, 200);
+        let target = rect(100, 40, 160, 60);
+        assert_eq!(
+            hint_position(canvas, target, 20, 18, 2, &[target], &[]),
+            rect(162, 40, 182, 58)
+        );
+        let neighbor = rect(162, 35, 200, 65);
+        assert_eq!(
+            hint_position(canvas, target, 20, 18, 2, &[target, neighbor], &[]),
+            rect(78, 40, 98, 58)
+        );
+    }
+
+    #[test]
+    fn screen_edge_and_crowded_area_keep_badges_visible() {
+        let canvas = rect(0, 0, 100, 80);
+        let target = rect(80, 0, 100, 20);
+        let badge = hint_position(canvas, target, 20, 18, 2, &[target], &[]);
+        assert_eq!(badge, rect(58, 0, 78, 18));
+        let blocked = rect(58, 0, 78, 18);
+        let badge = hint_position(canvas, target, 20, 18, 2, &[target, blocked], &[blocked]);
+        assert_eq!(intersect(canvas, badge), Some(badge));
+        assert_eq!(intersect(blocked, badge), None);
+    }
+
+    #[test]
+    fn status_bar_keeps_shortcut_legend_on_its_own_line() {
+        let single = status_bar(800, 600, "Hints", 96, false);
+        let two = status_bar(800, 600, "Hints\n1 Outlook    2 Link", 96, false);
+        assert!(two.bottom - two.top > single.bottom - single.top);
+        assert!(two.right - two.left > single.right - single.left);
+        assert_eq!(two.bottom, single.bottom);
+    }
 }

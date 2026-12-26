@@ -314,6 +314,17 @@ impl Api {
     }
 }
 
+fn token(client: &Client, fields: &[(&str, &str)]) -> Result<Value> {
+    let mut fields = fields.to_vec();
+    fields.extend([
+        ("client_id", client.client_id.as_str()),
+        ("client_secret", client.client_secret.as_str()),
+    ]);
+    Connection::new(w!("oauth2.googleapis.com"))
+        .and_then(|connection| connection.request("/token", None, Some(&form(&fields))))
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,15 +340,4 @@ mod tests {
         );
         assert!(decode_base64("!invalid!").is_none());
     }
-}
-
-fn token(client: &Client, fields: &[(&str, &str)]) -> Result<Value> {
-    let mut fields = fields.to_vec();
-    fields.extend([
-        ("client_id", client.client_id.as_str()),
-        ("client_secret", client.client_secret.as_str()),
-    ]);
-    Connection::new(w!("oauth2.googleapis.com"))
-        .and_then(|connection| connection.request("/token", None, Some(&form(&fields))))
-        .map_err(|e| e.to_string())
 }

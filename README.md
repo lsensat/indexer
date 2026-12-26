@@ -346,6 +346,19 @@ Controls that the app exposes can be focused, invoked, selected, toggled, or
 expanded. Browser and desktop coverage depends on the controls those apps
 expose. Elevated apps and secure Windows screens are outside the supported scope.
 
+## Test
+
+```powershell
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+```
+
+GitHub Actions runs these on Windows, and the macOS crate's checks on macOS, for
+every push and pull request.
+
+If `bindings.json` cannot be read, Indexer copies it to `bindings.invalid.json`,
+starts with default settings and leaves the local indexes as they are.
+
 ## Build
 
 Use a Windows x64 Rust MSVC toolchain and the MSVC and Windows SDK build

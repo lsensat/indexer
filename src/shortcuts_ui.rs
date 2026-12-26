@@ -236,12 +236,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                     }
                 }
                 id if (SLOT_BROWSE..SLOT_BROWSE + 10).contains(&id) => {
-                    if let Some(path) = browse(hwnd) {
-                        if let Ok(field) =
+                    if let Some(path) = browse(hwnd)
+                        && let Ok(field) =
                             GetDlgItem(Some(hwnd), (SLOT_FIELD + id - SLOT_BROWSE) as i32)
-                        {
-                            set_text(field, &path);
-                        }
+                    {
+                        set_text(field, &path);
                     }
                 }
                 id if (SLOT_APPS..SLOT_APPS + 10).contains(&id) => {

@@ -267,7 +267,7 @@ unsafe fn run() -> Result<()> {
     CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     let _com = ComThread;
     let instance = HINSTANCE(GetModuleHandleW(None)?.0);
-    let icon = LoadIconW(Some(instance), PCWSTR(1usize as *const u16))
+    let icon = LoadIconW(Some(instance), PCWSTR(std::ptr::dangling::<u16>()))
         .or_else(|_| LoadIconW(None, IDI_INFORMATION))?;
     register(instance, MAIN_CLASS, Some(main_proc), icon)?;
     register(
@@ -674,10 +674,7 @@ unsafe fn run_pending_modals() {
         return;
     }
     MODAL_ACTIVE.set(true);
-    loop {
-        let Some(modal) = MODALS.with(|queue| queue.borrow_mut().pop_front()) else {
-            break;
-        };
+    while let Some(modal) = MODALS.with(|queue| queue.borrow_mut().pop_front()) {
         // Modal Win32 APIs pump messages. Each request owns its data and enters
         // the modal loop with the application state available to those callbacks.
         match modal {
@@ -1435,7 +1432,7 @@ impl App {
             VK_RIGHT => grid.nudge(step, 0),
             VK_BACK => {
                 if session.prefix.pop().is_none() {
-                    grid.back(&grid_letters, session.dpi);
+                    grid.back(grid_letters, session.dpi);
                 }
             }
             VK_RETURN => {
@@ -1458,7 +1455,7 @@ impl App {
                     .iter()
                     .find(|(label, _)| *label == session.prefix)
                 {
-                    grid.zoom(*tile, &grid_letters, session.dpi);
+                    grid.zoom(*tile, grid_letters, session.dpi);
                     session.prefix.clear();
                 } else if !grid
                     .tiles
@@ -3379,14 +3376,15 @@ impl App {
             return;
         };
         let foreground = GetForegroundWindow();
-        if foreground == target && !IsIconic(target).as_bool() {
-            if let Some(area) = bounds(target) {
-                if target != session.target {
-                    self.last_app = Some(session.target);
-                }
-                self.reload_view(target, area);
-                return;
+        if foreground == target
+            && !IsIconic(target).as_bool()
+            && let Some(area) = bounds(target)
+        {
+            if target != session.target {
+                self.last_app = Some(session.target);
             }
+            self.reload_view(target, area);
+            return;
         }
         if now >= deadline || !IsWindow(Some(target)).as_bool() {
             self.dismiss();
@@ -3615,31 +3613,6 @@ fn shortcut_legend(shortcuts: &[config::AppShortcut; 10], width: i32, dpi: u32) 
     lines.join("\n")
 }
 
-#[cfg(test)]
-mod shortcut_legend_tests {
-    use super::*;
-
-    #[test]
-    fn displays_assigned_app_names_and_links_and_wraps() {
-        let mut shortcuts: [config::AppShortcut; 10] = Default::default();
-        shortcuts[1] = config::AppShortcut::Path(r"C:\Apps\Outlook.exe".into());
-        shortcuts[2] = config::AppShortcut::Website {
-            url: "https://example.test".into(),
-        };
-        shortcuts[3] = config::AppShortcut::Installed(config::InstalledApp {
-            name: "Brave".into(),
-            id: "Brave".into(),
-            executable: None,
-        });
-        let legend = shortcut_legend(&shortcuts, 180, 96);
-        assert!(legend.contains("1 Outlook"));
-        assert!(legend.contains("2 Link"));
-        assert!(legend.contains("3 Brave"));
-        assert!(legend.contains('\n'));
-        assert!(!legend.contains("example.test"));
-    }
-}
-
 impl SearchStroke {
     unsafe fn replay(&self, editor: &picker_ui::PickerPanel, layout: HKL) {
         if self.edit_command {
@@ -3709,4 +3682,29 @@ unsafe fn message(window: HWND, text: &str) {
         w!("Indexer"),
         MB_ICONWARNING | MB_OK,
     );
+}
+
+#[cfg(test)]
+mod shortcut_legend_tests {
+    use super::*;
+
+    #[test]
+    fn displays_assigned_app_names_and_links_and_wraps() {
+        let mut shortcuts: [config::AppShortcut; 10] = Default::default();
+        shortcuts[1] = config::AppShortcut::Path(r"C:\Apps\Outlook.exe".into());
+        shortcuts[2] = config::AppShortcut::Website {
+            url: "https://example.test".into(),
+        };
+        shortcuts[3] = config::AppShortcut::Installed(config::InstalledApp {
+            name: "Brave".into(),
+            id: "Brave".into(),
+            executable: None,
+        });
+        let legend = shortcut_legend(&shortcuts, 180, 96);
+        assert!(legend.contains("1 Outlook"));
+        assert!(legend.contains("2 Link"));
+        assert!(legend.contains("3 Brave"));
+        assert!(legend.contains('\n'));
+        assert!(!legend.contains("example.test"));
+    }
 }

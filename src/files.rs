@@ -350,10 +350,10 @@ unsafe fn common_folders(
                 let file = Reverse(FileMatch::from_metadata(path, &metadata));
                 if newest.len() < MAX_CANDIDATES {
                     newest.push(file);
-                } else if newest.peek().is_some_and(|oldest| file < *oldest) {
-                    if let Some(mut oldest) = newest.peek_mut() {
-                        *oldest = file;
-                    }
+                } else if newest.peek().is_some_and(|oldest| file < *oldest)
+                    && let Some(mut oldest) = newest.peek_mut()
+                {
+                    *oldest = file;
                 }
             }
         }
@@ -409,36 +409,6 @@ fn newest_first(files: &mut Vec<FileMatch>, query: &str) {
     });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn file_results_sort_by_modified_with_creation_as_fallback() {
-        let file = |name, modified, created| FileMatch::new(PathBuf::from(name), modified, created);
-        let mut files = vec![
-            file("older.docx", Some(10), Some(9)),
-            file("missing.docx", None, None),
-            file("recent.docx", Some(30), Some(11)),
-            file("created-only.docx", None, Some(21)),
-            file("recent.docx", Some(30), Some(11)),
-        ];
-        newest_first(&mut files, "*.docx");
-        let paths: Vec<_> = files
-            .iter()
-            .map(|file| file.path.to_str().unwrap())
-            .collect();
-        assert_eq!(
-            paths,
-            [
-                "recent.docx",
-                "created-only.docx",
-                "older.docx",
-                "missing.docx"
-            ]
-        );
-    }
-}
-
 pub(crate) unsafe fn call(
     object: &IDispatch,
     name: PCWSTR,
@@ -486,4 +456,34 @@ pub(crate) unsafe fn dispatch(
         None,
     )?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn file_results_sort_by_modified_with_creation_as_fallback() {
+        let file = |name, modified, created| FileMatch::new(PathBuf::from(name), modified, created);
+        let mut files = vec![
+            file("older.docx", Some(10), Some(9)),
+            file("missing.docx", None, None),
+            file("recent.docx", Some(30), Some(11)),
+            file("created-only.docx", None, Some(21)),
+            file("recent.docx", Some(30), Some(11)),
+        ];
+        newest_first(&mut files, "*.docx");
+        let paths: Vec<_> = files
+            .iter()
+            .map(|file| file.path.to_str().unwrap())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "recent.docx",
+                "created-only.docx",
+                "older.docx",
+                "missing.docx"
+            ]
+        );
+    }
 }

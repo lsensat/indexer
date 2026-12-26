@@ -613,35 +613,35 @@ unsafe fn parse_navigation_key(text: &str, layout: HKL) -> Result<Hotkey, String
         });
     }
     let mut chars = key.chars();
-    if let (Some(character), None) = (chars.next(), chars.next()) {
-        if matches!(character, ',' | '.' | '-' | '<' | '>' | '?' | '¿' | '/') {
-            let code = VkKeyScanExW(character as u16, layout);
-            if code >= 0 {
-                let flags = (code as u16 >> 8) as u8;
-                let mut modifiers = HOT_KEY_MODIFIERS(0);
-                for (flag, modifier) in [(1, MOD_SHIFT), (2, MOD_CONTROL), (4, MOD_ALT)] {
-                    if flags & flag != 0 {
-                        modifiers |= modifier;
-                    }
+    if let (Some(character), None) = (chars.next(), chars.next())
+        && matches!(character, ',' | '.' | '-' | '<' | '>' | '?' | '¿' | '/')
+    {
+        let code = VkKeyScanExW(character as u16, layout);
+        if code >= 0 {
+            let flags = (code as u16 >> 8) as u8;
+            let mut modifiers = HOT_KEY_MODIFIERS(0);
+            for (flag, modifier) in [(1, MOD_SHIFT), (2, MOD_CONTROL), (4, MOD_ALT)] {
+                if flags & flag != 0 {
+                    modifiers |= modifier;
                 }
-                if shift {
-                    modifiers |= MOD_SHIFT;
-                }
-                return Ok(Hotkey {
-                    key: u32::from(code as u8),
-                    modifiers,
-                });
             }
-            // Preserve a saved binding when the current Windows layout lacks this symbol.
+            if shift {
+                modifiers |= MOD_SHIFT;
+            }
             return Ok(Hotkey {
-                key: 0x10000 + u32::from(character),
-                modifiers: if shift {
-                    MOD_SHIFT
-                } else {
-                    HOT_KEY_MODIFIERS(0)
-                },
+                key: u32::from(code as u8),
+                modifiers,
             });
         }
+        // Preserve a saved binding when the current Windows layout lacks this symbol.
+        return Ok(Hotkey {
+            key: 0x10000 + u32::from(character),
+            modifiers: if shift {
+                MOD_SHIFT
+            } else {
+                HOT_KEY_MODIFIERS(0)
+            },
+        });
     }
     Err("Use Left, Right, F1–F11 or a supported symbol such as comma or period.".into())
 }

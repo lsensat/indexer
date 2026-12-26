@@ -121,7 +121,8 @@ fn run(cli: &std::path::Path, args: &[&str], deadline: Instant) -> Option<Vec<u8
             .map(|_| bytes);
         let _ = send.send(result);
     });
-    let result = loop {
+
+    loop {
         match child.try_wait() {
             Ok(Some(status)) => {
                 break status
@@ -141,8 +142,7 @@ fn run(cli: &std::path::Path, args: &[&str], deadline: Instant) -> Option<Vec<u8
                 break None;
             }
         }
-    };
-    result
+    }
 }
 
 fn find_with(
