@@ -739,3 +739,28 @@ fn normalized_path(path: &str) -> String {
 fn utf16(data: &[u16]) -> String {
     String::from_utf16_lossy(&data[..data.iter().position(|&c| c == 0).unwrap_or(data.len())])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_absolute_programs_and_shortcuts_can_be_launched() {
+        assert_eq!(shortcut_kind(r"C:\Apps\Tool.EXE"), Some(false));
+        assert_eq!(shortcut_kind(r"C:\Apps\Tool.lnk"), Some(true));
+        for path in ["tool.exe", r"C:\Apps\run.bat", r"C:\Apps\tool", ""] {
+            assert_eq!(shortcut_kind(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn app_ids_cannot_leave_the_apps_folder() {
+        assert!(valid_id("Contoso.App_8wekyb3d8bbwe!App"));
+        assert!(valid_id(
+            r"{6D809377-6AF0-444B-8957-A3773F02200E}\App\app.exe"
+        ));
+        for id in ["", r"..\evil", "shell:startup", "a/b", r"folder\app"] {
+            assert!(!valid_id(id), "{id}");
+        }
+    }
+}
