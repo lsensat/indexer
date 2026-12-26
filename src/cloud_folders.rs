@@ -316,7 +316,13 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn start(preferences: Preferences, notify: impl Fn(Status, bool) + Send + 'static) -> Self {
+    /// `None` while the settings are unreadable: the saved index is left alone.
+    pub fn start(
+        preferences: Option<Preferences>,
+        notify: impl Fn(Status, bool) + Send + 'static,
+    ) -> Self {
+        let mut known = preferences.is_some();
+        let preferences = preferences.unwrap_or_default();
         let snapshot = Arc::new(RwLock::new(Arc::new(Snapshot::new(
             Vec::new(),
             preferences.clone(),
@@ -340,7 +346,7 @@ impl Worker {
                         updated.fetch_add(1, Ordering::Release);
                     }
                 }
-                if !cancelled() {
+                if known && !cancelled() {
                     if fresh.roots.iter().any(|root| fresh.enabled(root.provider)) {
                         notify(stored_status(), true);
                     }
@@ -362,6 +368,7 @@ impl Worker {
                     Ok(Some((next, config))) => {
                         id = next;
                         preferences = config;
+                        known = true;
                     }
                     Ok(None) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,

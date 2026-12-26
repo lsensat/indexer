@@ -324,19 +324,24 @@ unsafe fn run() -> Result<()> {
     )?;
     let (requests, replies, action_ticket) = scan::start(window);
     let loaded = config::load();
+    // Unreadable settings must not be treated as "every source is off": that would
+    // delete the local indexes.
+    let trusted = loaded.is_ok();
     let config = loaded.clone().unwrap_or_default();
     ui::apply_appearance(&config.appearance, None);
     let picker_worker = picker::Worker::start(
         window,
         config.recent_file_days,
-        config.cloud_folders.clone(),
-        config.messaging,
+        trusted.then(|| config.cloud_folders.clone()),
+        trusted.then_some(config.messaging),
     );
-    picker_worker.prune_index(if config.outlook_search {
-        config.outlook_inboxes.clone()
-    } else {
-        Vec::new()
-    });
+    if trusted {
+        picker_worker.prune_index(if config.outlook_search {
+            config.outlook_inboxes.clone()
+        } else {
+            Vec::new()
+        });
+    }
     let mut app = App {
         window,
         overlay,
@@ -1838,9 +1843,14 @@ impl App {
                     &panel.mail_apps.clone(),
                     profile.preferred_mail_app.as_ref(),
                 );
+                let network = config::network_shortcuts(&profile.app_shortcuts);
                 panel.imported_shortcuts = Some(profile.app_shortcuts);
                 self.shortcuts_panel = None;
-                "YAML profile loaded. Save to apply."
+                if network > 0 {
+                    "Check App shortcuts before saving: some run from the network."
+                } else {
+                    "YAML profile loaded. Save to apply."
+                }
             })
         };
         match result {

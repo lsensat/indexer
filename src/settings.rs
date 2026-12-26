@@ -891,6 +891,7 @@ impl Panel {
             dim_percent,
         ] = self.appearance.map(|window| read_text(window));
         Ok(Config {
+            version: crate::config::VERSION,
             activate: read_text(self.activate),
             direct_search: read_text(self.direct_search),
             refresh: read_text(self.refresh),

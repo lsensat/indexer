@@ -1110,8 +1110,8 @@ impl Worker {
     pub fn start(
         owner: HWND,
         recent_days: u16,
-        preferences: crate::cloud_folders::Preferences,
-        messaging_preferences: crate::messaging::Preferences,
+        preferences: Option<crate::cloud_folders::Preferences>,
+        messaging_preferences: Option<crate::messaging::Preferences>,
     ) -> Self {
         let (send, requests) = mpsc::channel::<Request>();
         let (message_requests, messages) = mpsc::channel::<Request>();
@@ -1135,7 +1135,7 @@ impl Worker {
             crate::messaging::Worker::start(
                 source,
                 owner,
-                messaging_preferences.enabled(source),
+                messaging_preferences.map(|preferences| preferences.enabled(source)),
                 move |status, busy| {
                     post_picker_reply(
                         &replies,

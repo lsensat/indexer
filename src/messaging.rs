@@ -528,7 +528,8 @@ impl Worker {
     pub fn start(
         source: Source,
         owner: isize,
-        mut enabled: bool,
+        // `None` while the settings are unreadable: neither sync nor delete anything.
+        mut enabled: Option<bool>,
         report: impl Fn(String, bool) + Send + 'static,
     ) -> Self {
         let (commands, requests) = mpsc::channel();
@@ -536,14 +537,16 @@ impl Worker {
         let current = Arc::clone(&epoch);
         std::thread::spawn(move || {
             let mut active = 0;
-            let mut sync_now = enabled && source.connected();
+            let mut sync_now = enabled == Some(true) && source.connected();
             let mut wait = SYNC_INTERVAL;
-            if !enabled && let Err(error) = purge(source) {
+            if enabled == Some(false)
+                && let Err(error) = purge(source)
+            {
                 report(error, false);
             }
             loop {
                 let cancelled = || current.load(Ordering::Acquire) != active;
-                if sync_now && enabled && source.connected() && !cancelled() {
+                if sync_now && enabled == Some(true) && source.connected() && !cancelled() {
                     report("Reading accessible conversations…".into(), true);
                     let result = sync(source, &cancelled, &report);
                     wait = if result.is_ok() {
@@ -559,8 +562,8 @@ impl Worker {
                 match requests.recv_timeout(wait) {
                     Ok(Action::Enabled(next, value)) => {
                         active = next;
-                        enabled = value;
-                        if enabled {
+                        enabled = Some(value);
+                        if value {
                             sync_now = source.connected();
                             if !sync_now {
                                 report("Connect an account to start indexing.".into(), false);
@@ -589,8 +592,8 @@ impl Worker {
                             });
                         match result {
                             Ok(()) => {
-                                sync_now = enabled;
-                                if !enabled {
+                                sync_now = enabled == Some(true);
+                                if !sync_now {
                                     report(
                                         "Connected · Enable indexing and save to start.".into(),
                                         false,
@@ -629,9 +632,11 @@ impl Worker {
                     }
                     Ok(Action::Refresh) => sync_now = true,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if enabled && source.connected() {
+                        if enabled == Some(true) && source.connected() {
                             sync_now = true;
-                        } else if !enabled && let Err(error) = purge(source) {
+                        } else if enabled == Some(false)
+                            && let Err(error) = purge(source)
+                        {
                             report(error, false);
                         }
                     }

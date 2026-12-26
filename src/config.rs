@@ -68,9 +68,19 @@ pub fn valid_web_address(text: &str) -> bool {
     }
 }
 
+/// Current settings layout. Raise it when adding a one-time migration.
+pub const VERSION: u32 = 1;
+
+fn unversioned() -> u32 {
+    0
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// Layout version of the saved settings. Files written before it existed read as 0.
+    #[serde(default = "unversioned")]
+    pub version: u32,
     pub activate: String,
     pub direct_search: String,
     pub refresh: String,
@@ -100,6 +110,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            version: VERSION,
             activate: "Ctrl+Alt+J".into(),
             direct_search: "Ctrl+Space".into(),
             refresh: "F5".into(),
@@ -237,40 +248,79 @@ pub fn data_directory() -> Result<PathBuf, String> {
 }
 
 pub fn load() -> Result<Config, String> {
-    let data = match fs::read_to_string(path()?) {
+    load_from(&path()?)
+}
+
+/// Reads the settings at `path`. A missing file means defaults. A file that cannot be
+/// used is copied aside first, because the next save replaces it.
+fn load_from(path: &Path) -> Result<Config, String> {
+    let data = match fs::read_to_string(path) {
         Ok(data) => data,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
-        Err(error) => return Err(format!("Could not read bindings.json. {error}")),
+        Err(error) => return Err(unreadable(path, &error.to_string())),
     };
-    let mut config: Config = serde_json::from_str(&data)
-        .map_err(|error| format!("Could not read bindings.json. {error}"))?;
-    if config
-        .appearance
-        .button_color
-        .eq_ignore_ascii_case("#A5EDBD")
-        && config
-            .appearance
-            .hint_background
-            .eq_ignore_ascii_case("#A2F4BF")
-        && config.appearance.hint_text.eq_ignore_ascii_case("#142420")
-    {
-        let appearance = Appearance::default();
-        config.appearance.button_color = appearance.button_color;
-        config.appearance.hint_background = appearance.hint_background;
-        config.appearance.hint_text = appearance.hint_text;
-    }
-    if config.file_search.trim() == "/" {
-        config.file_search = "Space".into();
-    }
-    if config.appearance.hint_size == 14 {
-        config.appearance.hint_size = 12;
-    }
-    if config.previous_app == "Left" && config.next_app == "Right" {
-        config.previous_app = "Shift+Left".into();
-        config.next_app = "Shift+Right".into();
-    }
+    decode_settings(&data).map_err(|error| unreadable(path, &error))
+}
+
+fn unreadable(path: &Path, reason: &str) -> String {
+    let backup = path.with_extension("invalid.json");
+    let kept = if fs::copy(path, &backup).is_ok() {
+        " A copy was saved as bindings.invalid.json."
+    } else {
+        ""
+    };
+    format!("Could not read bindings.json.{kept} {reason}")
+}
+
+fn decode_settings(data: &str) -> Result<Config, String> {
+    let mut config: Config = serde_json::from_str(data).map_err(|error| error.to_string())?;
+    migrate(&mut config);
     config.validate()?;
     Ok(config)
+}
+
+/// Each step runs once: saving records the new version, so a value the user chooses
+/// later is never rewritten.
+fn migrate(config: &mut Config) {
+    if config.version < 1 {
+        if config
+            .appearance
+            .button_color
+            .eq_ignore_ascii_case("#A5EDBD")
+            && config
+                .appearance
+                .hint_background
+                .eq_ignore_ascii_case("#A2F4BF")
+            && config.appearance.hint_text.eq_ignore_ascii_case("#142420")
+        {
+            let appearance = Appearance::default();
+            config.appearance.button_color = appearance.button_color;
+            config.appearance.hint_background = appearance.hint_background;
+            config.appearance.hint_text = appearance.hint_text;
+        }
+        if config.file_search.trim() == "/" {
+            config.file_search = "Space".into();
+        }
+        if config.appearance.hint_size == 14 {
+            config.appearance.hint_size = 12;
+        }
+        if config.previous_app == "Left" && config.next_app == "Right" {
+            config.previous_app = "Shift+Left".into();
+            config.next_app = "Shift+Right".into();
+        }
+    }
+    config.version = VERSION;
+}
+
+/// Number shortcuts that would start a program from another computer.
+pub fn network_shortcuts(shortcuts: &[AppShortcut]) -> usize {
+    shortcuts
+        .iter()
+        .filter(|shortcut| {
+            matches!(shortcut, AppShortcut::Path(path)
+                if path.starts_with("\\\\") || path.starts_with("//"))
+        })
+        .count()
 }
 
 pub fn save(config: &Config) -> Result<(), String> {
@@ -320,167 +370,9 @@ pub fn import_yaml(path: &Path) -> Result<Config, String> {
 fn decode_yaml(contents: &[u8]) -> Result<Config, String> {
     let mut config: Config = serde_yaml_ng::from_slice(contents)
         .map_err(|error| format!("Could not read the YAML profile. {error}"))?;
+    config.version = VERSION;
     config.validate()?;
     Ok(config)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn yaml_round_trips_keyboard_appearance_shortcuts_and_search_settings() {
-        let mut config = Config {
-            activate: "Ctrl+H".into(),
-            double_click: "F8".into(),
-            recent_file_days: 21,
-            outlook_search: true,
-            outlook_inboxes: vec!["Work mailbox".into(), "Projects mailbox".into()],
-            appearance: Appearance {
-                theme: Theme::Light,
-                button_color: "#FFAB40".into(),
-                hint_background: "#9ACBFF".into(),
-                hint_text: "#111111".into(),
-                hint_size: 19,
-                dim_percent: 60,
-            },
-            ..Config::default()
-        };
-        config.app_shortcuts[0] = AppShortcut::Installed(InstalledApp {
-            name: "Example".into(),
-            id: "Example.App".into(),
-            executable: None,
-        });
-        config.app_shortcuts[1] = AppShortcut::Path(r"C:\Apps\Sample.exe".into());
-        config.app_shortcuts[2] = AppShortcut::Website {
-            url: "https://example.com/report?team=one#summary".into(),
-        };
-        let yaml = serde_yaml_ng::to_string(&config).unwrap();
-        assert!(yaml.contains("appearance:"));
-        let imported = decode_yaml(yaml.as_bytes()).unwrap();
-        assert_eq!(imported.activate, "Ctrl+H");
-        assert_eq!(imported.double_click, "F8");
-        assert_eq!(imported.recent_file_days, 21);
-        assert!(imported.outlook_search);
-        assert_eq!(
-            imported.outlook_inboxes,
-            ["Work mailbox", "Projects mailbox"]
-        );
-        assert_eq!(imported.appearance.button_rgb(), 0xffab40);
-        assert_eq!(imported.appearance.theme, Theme::Light);
-        assert_eq!(imported.appearance.hint_rgb(), 0x9acbff);
-        assert_eq!(imported.app_shortcuts[0].label(), "Example");
-        assert_eq!(imported.app_shortcuts[1].label(), r"C:\Apps\Sample.exe");
-        assert!(matches!(
-            &imported.app_shortcuts[2],
-            AppShortcut::Website { url } if url == "https://example.com/report?team=one#summary"
-        ));
-        assert_eq!(serde_yaml_ng::to_string(&imported).unwrap(), yaml);
-    }
-
-    #[test]
-    fn older_settings_default_to_seven_days_and_invalid_profiles_are_rejected() {
-        let old: Config = serde_json::from_str(r#"{"activate":"Ctrl+H"}"#).unwrap();
-        assert_eq!(old.recent_file_days, 7);
-        assert!(!old.outlook_search);
-        assert!(old.outlook_inboxes.is_empty());
-        assert_eq!(old.appearance.hint_size, 12);
-        assert_eq!(old.appearance.theme, Theme::Dark);
-        assert_eq!(
-            decode_yaml(b"recent_file_days: 0")
-                .unwrap()
-                .recent_file_days,
-            0
-        );
-        assert!(decode_yaml(b"recent_file_days: 366").is_err());
-        assert!(decode_yaml(b"appearance:\n  hint_text: 'mint'").is_err());
-        assert!(decode_yaml(b"appearance:\n  hint_size: 23").is_err());
-    }
-
-    #[test]
-    fn double_click_preserves_existing_bindings_and_rejects_new_conflicts() {
-        let default = decode_yaml(b"activate: Ctrl+H").unwrap();
-        assert_eq!(default.double_click_key(), Ok(Some(u32::from(VK_F2.0))));
-        for yaml in [
-            "refresh: F2",
-            "file_search: F2",
-            "previous_app: F2",
-            "next_app: F2",
-        ] {
-            let mut older: Config =
-                serde_yaml_ng::from_str(yaml).expect("an older profile without double-click");
-            older.validate().unwrap();
-            assert_eq!(older.double_click_key(), Ok(None));
-            let explicit = format!("{yaml}\ndouble_click: F2");
-            assert!(decode_yaml(explicit.as_bytes()).is_err());
-        }
-        let off = decode_yaml(b"double_click: off").unwrap();
-        assert_eq!(off.double_click_key(), Ok(None));
-        assert!(decode_yaml(b"double_click: A").is_err());
-        assert!(decode_yaml(b"double_click: F12").is_err());
-    }
-
-    #[test]
-    fn website_shortcuts_require_a_complete_web_address() {
-        assert!(valid_web_address("HTTPS://example.com/a%20b#info"));
-        assert!(valid_web_address("http://localhost:3000/dashboard"));
-        assert!(valid_web_address("http://[::1]:8080/"));
-        for invalid in [
-            "https://",
-            "https:///dashboard",
-            "https://?q=example",
-            "https://example.com/a b",
-            "https://example.com/\0test",
-            "file:///C:/test",
-            "mailto:person@example.com",
-            "javascript:alert(1)",
-        ] {
-            assert!(!valid_web_address(invalid), "{invalid:?}");
-        }
-        assert!(
-            decode_yaml(
-                b"app_shortcuts: [{url: 'file:///C:/test'}, '', '', '', '', '', '', '', '', '']"
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn shifted_app_switching_round_trips_with_other_shortcuts() {
-        let config = decode_yaml(b"previous_app: Shift+Left\nnext_app: Shift+Right").unwrap();
-        let [previous, next] = config.app_bindings().unwrap();
-        assert_eq!(
-            previous,
-            Hotkey {
-                key: u32::from(VK_LEFT.0),
-                modifiers: MOD_SHIFT
-            }
-        );
-        assert_eq!(
-            next,
-            Hotkey {
-                key: u32::from(VK_RIGHT.0),
-                modifiers: MOD_SHIFT
-            }
-        );
-        let yaml = serde_yaml_ng::to_string(&config).unwrap();
-        let restored = decode_yaml(yaml.as_bytes()).unwrap();
-        assert_eq!(restored.app_bindings(), config.app_bindings());
-        assert!(decode_yaml(b"previous_app: Shift+Right\nnext_app: Shift+Right").is_err());
-        assert!(decode_yaml(b"previous_app: Ctrl+Left").is_err());
-    }
-
-    #[test]
-    fn symbol_bindings_use_active_layout_and_reject_duplicates() {
-        let config = decode_yaml(b"previous_app: ','\nnext_app: '.'\nlast_app: '-'").unwrap();
-        let [previous, next] = config.app_bindings().unwrap();
-        let [last, back, forward] = config.navigation_bindings().unwrap();
-        assert_ne!(previous, next);
-        assert!(last.is_some());
-        assert!(back.is_none() && forward.is_none());
-        assert!(decode_yaml(b"previous_app: ','\nnext_app: ','").is_err());
-        assert!(decode_yaml(b"go_back: '/'").is_err());
-    }
 }
 
 impl Config {
@@ -776,4 +668,226 @@ fn function_key(text: &str) -> Option<u32> {
     (1..=11)
         .contains(&number)
         .then(|| u32::from(VK_F1.0) + number - 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yaml_round_trips_keyboard_appearance_shortcuts_and_search_settings() {
+        let mut config = Config {
+            activate: "Ctrl+H".into(),
+            double_click: "F8".into(),
+            recent_file_days: 21,
+            outlook_search: true,
+            outlook_inboxes: vec!["Work mailbox".into(), "Projects mailbox".into()],
+            appearance: Appearance {
+                theme: Theme::Light,
+                button_color: "#FFAB40".into(),
+                hint_background: "#9ACBFF".into(),
+                hint_text: "#111111".into(),
+                hint_size: 19,
+                dim_percent: 60,
+            },
+            ..Config::default()
+        };
+        config.app_shortcuts[0] = AppShortcut::Installed(InstalledApp {
+            name: "Example".into(),
+            id: "Example.App".into(),
+            executable: None,
+        });
+        config.app_shortcuts[1] = AppShortcut::Path(r"C:\Apps\Sample.exe".into());
+        config.app_shortcuts[2] = AppShortcut::Website {
+            url: "https://example.com/report?team=one#summary".into(),
+        };
+        let yaml = serde_yaml_ng::to_string(&config).unwrap();
+        assert!(yaml.contains("appearance:"));
+        let imported = decode_yaml(yaml.as_bytes()).unwrap();
+        assert_eq!(imported.activate, "Ctrl+H");
+        assert_eq!(imported.double_click, "F8");
+        assert_eq!(imported.recent_file_days, 21);
+        assert!(imported.outlook_search);
+        assert_eq!(
+            imported.outlook_inboxes,
+            ["Work mailbox", "Projects mailbox"]
+        );
+        assert_eq!(imported.appearance.button_rgb(), 0xffab40);
+        assert_eq!(imported.appearance.theme, Theme::Light);
+        assert_eq!(imported.appearance.hint_rgb(), 0x9acbff);
+        assert_eq!(imported.app_shortcuts[0].label(), "Example");
+        assert_eq!(imported.app_shortcuts[1].label(), r"C:\Apps\Sample.exe");
+        assert!(matches!(
+            &imported.app_shortcuts[2],
+            AppShortcut::Website { url } if url == "https://example.com/report?team=one#summary"
+        ));
+        assert_eq!(serde_yaml_ng::to_string(&imported).unwrap(), yaml);
+    }
+
+    #[test]
+    fn older_settings_default_to_seven_days_and_invalid_profiles_are_rejected() {
+        let old: Config = serde_json::from_str(r#"{"activate":"Ctrl+H"}"#).unwrap();
+        assert_eq!(old.recent_file_days, 7);
+        assert!(!old.outlook_search);
+        assert!(old.outlook_inboxes.is_empty());
+        assert_eq!(old.appearance.hint_size, 12);
+        assert_eq!(old.appearance.theme, Theme::Dark);
+        assert_eq!(
+            decode_yaml(b"recent_file_days: 0")
+                .unwrap()
+                .recent_file_days,
+            0
+        );
+        assert!(decode_yaml(b"recent_file_days: 366").is_err());
+        assert!(decode_yaml(b"appearance:\n  hint_text: 'mint'").is_err());
+        assert!(decode_yaml(b"appearance:\n  hint_size: 23").is_err());
+    }
+
+    #[test]
+    fn double_click_preserves_existing_bindings_and_rejects_new_conflicts() {
+        let default = decode_yaml(b"activate: Ctrl+H").unwrap();
+        assert_eq!(default.double_click_key(), Ok(Some(u32::from(VK_F2.0))));
+        for yaml in [
+            "refresh: F2",
+            "file_search: F2",
+            "previous_app: F2",
+            "next_app: F2",
+        ] {
+            let mut older: Config =
+                serde_yaml_ng::from_str(yaml).expect("an older profile without double-click");
+            older.validate().unwrap();
+            assert_eq!(older.double_click_key(), Ok(None));
+            let explicit = format!("{yaml}\ndouble_click: F2");
+            assert!(decode_yaml(explicit.as_bytes()).is_err());
+        }
+        let off = decode_yaml(b"double_click: off").unwrap();
+        assert_eq!(off.double_click_key(), Ok(None));
+        assert!(decode_yaml(b"double_click: A").is_err());
+        assert!(decode_yaml(b"double_click: F12").is_err());
+    }
+
+    #[test]
+    fn website_shortcuts_require_a_complete_web_address() {
+        assert!(valid_web_address("HTTPS://example.com/a%20b#info"));
+        assert!(valid_web_address("http://localhost:3000/dashboard"));
+        assert!(valid_web_address("http://[::1]:8080/"));
+        for invalid in [
+            "https://",
+            "https:///dashboard",
+            "https://?q=example",
+            "https://example.com/a b",
+            "https://example.com/\0test",
+            "file:///C:/test",
+            "mailto:person@example.com",
+            "javascript:alert(1)",
+        ] {
+            assert!(!valid_web_address(invalid), "{invalid:?}");
+        }
+        assert!(
+            decode_yaml(
+                b"app_shortcuts: [{url: 'file:///C:/test'}, '', '', '', '', '', '', '', '', '']"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn shifted_app_switching_round_trips_with_other_shortcuts() {
+        let config = decode_yaml(b"previous_app: Shift+Left\nnext_app: Shift+Right").unwrap();
+        let [previous, next] = config.app_bindings().unwrap();
+        assert_eq!(
+            previous,
+            Hotkey {
+                key: u32::from(VK_LEFT.0),
+                modifiers: MOD_SHIFT
+            }
+        );
+        assert_eq!(
+            next,
+            Hotkey {
+                key: u32::from(VK_RIGHT.0),
+                modifiers: MOD_SHIFT
+            }
+        );
+        let yaml = serde_yaml_ng::to_string(&config).unwrap();
+        let restored = decode_yaml(yaml.as_bytes()).unwrap();
+        assert_eq!(restored.app_bindings(), config.app_bindings());
+        assert!(decode_yaml(b"previous_app: Shift+Right\nnext_app: Shift+Right").is_err());
+        assert!(decode_yaml(b"previous_app: Ctrl+Left").is_err());
+    }
+
+    #[test]
+    fn symbol_bindings_use_active_layout_and_reject_duplicates() {
+        let config = decode_yaml(b"previous_app: ','\nnext_app: '.'\nlast_app: '-'").unwrap();
+        let [previous, next] = config.app_bindings().unwrap();
+        let [last, back, forward] = config.navigation_bindings().unwrap();
+        assert_ne!(previous, next);
+        assert!(last.is_some());
+        assert!(back.is_none() && forward.is_none());
+        assert!(decode_yaml(b"previous_app: ','\nnext_app: ','").is_err());
+        assert!(decode_yaml(b"go_back: '/'").is_err());
+    }
+
+    fn temporary(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("indexer-{name}-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        folder.join("bindings.json")
+    }
+
+    #[test]
+    fn unusable_settings_are_copied_aside_and_reported() {
+        for (name, contents) in [
+            ("syntax", "{ not json"),
+            ("invalid", r#"{"version":1,"recent_file_days":9999}"#),
+        ] {
+            let path = temporary(name);
+            fs::write(&path, contents).unwrap();
+            let error = load_from(&path).unwrap_err();
+            assert!(error.contains("bindings.invalid.json"), "{error}");
+            let backup = path.with_extension("invalid.json");
+            assert_eq!(fs::read_to_string(backup).unwrap(), contents);
+            assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+            fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_missing_settings_file_loads_defaults() {
+        let path = temporary("missing");
+        assert_eq!(load_from(&path).unwrap().version, VERSION);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn old_defaults_migrate_once_and_later_choices_are_kept() {
+        let old = r#"{"appearance":{"hint_size":14},"previous_app":"Left","next_app":"Right"}"#;
+        let migrated = decode_settings(old).unwrap();
+        assert_eq!(migrated.version, VERSION);
+        assert_eq!(migrated.appearance.hint_size, 12);
+        assert_eq!(migrated.previous_app, "Shift+Left");
+        assert_eq!(migrated.next_app, "Shift+Right");
+
+        let mut chosen = migrated;
+        chosen.appearance.hint_size = 14;
+        chosen.previous_app = "Left".into();
+        chosen.next_app = "Right".into();
+        let saved = serde_json::to_string(&chosen).unwrap();
+        let reloaded = decode_settings(&saved).unwrap();
+        assert_eq!(reloaded.appearance.hint_size, 14);
+        assert_eq!(reloaded.previous_app, "Left");
+        assert_eq!(reloaded.next_app, "Right");
+    }
+
+    #[test]
+    fn network_program_shortcuts_are_counted() {
+        let shortcuts = [
+            AppShortcut::Path(r"\\server\share\tool.exe".into()),
+            AppShortcut::Path("//server/share/tool.lnk".into()),
+            AppShortcut::Path(r"C:\Apps\tool.exe".into()),
+            AppShortcut::Website {
+                url: "https://example.com".into(),
+            },
+        ];
+        assert_eq!(network_shortcuts(&shortcuts), 2);
+    }
 }
