@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use indexer_core::{calculator, hint_labels, matching};
+use indexer_core::{calculator, hint_labels, matching, sqlite};
 
 mod apps;
 mod cloud_folders;
@@ -26,7 +26,6 @@ mod scan;
 mod settings;
 mod shortcuts_ui;
 mod spark_mail;
-mod sqlite;
 mod storage_info;
 mod taskbar;
 mod ui;

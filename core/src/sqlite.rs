@@ -1,3 +1,6 @@
+// The callbacks SQLite invokes are unsafe from end to end.
+#![allow(unsafe_op_in_unsafe_fn)]
+
 use crate::matching;
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
@@ -9,7 +12,9 @@ const ROW: c_int = 100;
 const DONE: c_int = 101;
 const READ_ONLY: c_int = 1;
 const READ_WRITE_CREATE: c_int = 2 | 4;
-#[link(name = "winsqlite3")]
+// Windows ships its own SQLite; elsewhere the system library has the usual name.
+#[cfg_attr(windows, link(name = "winsqlite3"))]
+#[cfg_attr(not(windows), link(name = "sqlite3"))]
 unsafe extern "C" {
     fn sqlite3_open_v2(
         path: *const c_char,
@@ -107,13 +112,13 @@ type Result<T> = std::result::Result<T, String>;
 
 pub struct Database(*mut c_void);
 
-pub(crate) struct Statement<'a> {
+pub struct Statement<'a> {
     db: &'a Database,
     raw: *mut c_void,
 }
 
 impl Database {
-    pub(crate) fn connect(path: &Path, write: bool) -> Result<Self> {
+    pub fn connect(path: &Path, write: bool) -> Result<Self> {
         let path = CString::new(path.to_str().ok_or("Invalid email index path.")?)
             .map_err(|error| error.to_string())?;
         let db = unsafe {
@@ -136,7 +141,7 @@ impl Database {
         Ok(db)
     }
 
-    pub(crate) fn register_fold(&self) -> Result<()> {
+    pub fn register_fold(&self) -> Result<()> {
         self.check(unsafe {
             sqlite3_create_function_v2(
                 self.0,
@@ -152,7 +157,7 @@ impl Database {
         })
     }
 
-    pub(crate) fn with_cancellation<T, F: Fn() -> bool>(
+    pub fn with_cancellation<T, F: Fn() -> bool>(
         &self,
         cancelled: &F,
         work: impl FnOnce() -> Result<T>,
@@ -191,7 +196,7 @@ impl Database {
         }
     }
 
-    pub(crate) fn execute(&self, sql: &CStr) -> Result<()> {
+    pub fn execute(&self, sql: &CStr) -> Result<()> {
         self.check(unsafe {
             sqlite3_exec(
                 self.0,
@@ -203,7 +208,7 @@ impl Database {
         })
     }
 
-    pub(crate) fn prepare(&self, sql: &CStr) -> Result<Statement<'_>> {
+    pub fn prepare(&self, sql: &CStr) -> Result<Statement<'_>> {
         let mut raw = ptr::null_mut();
         self.check(unsafe {
             sqlite3_prepare_v2(self.0, sql.as_ptr(), -1, &mut raw, ptr::null_mut())
@@ -211,7 +216,7 @@ impl Database {
         Ok(Statement { db: self, raw })
     }
 
-    pub(crate) fn transaction<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub fn transaction<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
         self.execute(c"BEGIN IMMEDIATE")?;
         let result = work().and_then(|value| {
             self.execute(c"COMMIT")?;
@@ -223,7 +228,7 @@ impl Database {
         result
     }
 
-    pub(crate) fn changes(&self) -> u64 {
+    pub fn changes(&self) -> u64 {
         unsafe { sqlite3_changes(self.0) }.max(0) as u64
     }
 }
@@ -236,29 +241,29 @@ impl Drop for Database {
 }
 
 impl Statement<'_> {
-    pub(crate) fn bind_int(&self, index: i32, value: i32) -> Result<()> {
+    pub fn bind_int(&self, index: i32, value: i32) -> Result<()> {
         self.db
             .check(unsafe { sqlite3_bind_int(self.raw, index, value) })
     }
 
-    pub(crate) fn bind_real(&self, index: i32, value: f64) -> Result<()> {
+    pub fn bind_real(&self, index: i32, value: f64) -> Result<()> {
         self.db
             .check(unsafe { sqlite3_bind_double(self.raw, index, value) })
     }
 
-    pub(crate) fn real(&self, index: i32) -> f64 {
+    pub fn real(&self, index: i32) -> f64 {
         unsafe { sqlite3_column_double(self.raw, index) }
     }
 
-    pub(crate) fn integer(&self, index: i32) -> i64 {
+    pub fn integer(&self, index: i32) -> i64 {
         unsafe { sqlite3_column_int64(self.raw, index) }
     }
 
-    pub(crate) fn boolean(&self, index: i32) -> Option<bool> {
+    pub fn boolean(&self, index: i32) -> Option<bool> {
         (unsafe { sqlite3_column_type(self.raw, index) } != 5).then(|| self.integer(index) != 0)
     }
 
-    pub(crate) fn bind_boolean(&self, index: i32, value: Option<bool>) -> Result<()> {
+    pub fn bind_boolean(&self, index: i32, value: Option<bool>) -> Result<()> {
         self.db.check(unsafe {
             match value {
                 Some(value) => sqlite3_bind_int(self.raw, index, i32::from(value)),
@@ -266,7 +271,7 @@ impl Statement<'_> {
             }
         })
     }
-    pub(crate) fn bind(&self, index: i32, value: &str) -> Result<()> {
+    pub fn bind(&self, index: i32, value: &str) -> Result<()> {
         let len = c_int::try_from(value.len()).map_err(|_| "Email index text is too large.")?;
         // SQLITE_TRANSIENT makes SQLite copy the borrowed text before returning.
         self.db.check(unsafe {
@@ -280,7 +285,7 @@ impl Statement<'_> {
         })
     }
 
-    pub(crate) fn next(&self) -> Result<bool> {
+    pub fn next(&self) -> Result<bool> {
         match unsafe { sqlite3_step(self.raw) } {
             ROW => Ok(true),
             DONE => Ok(false),
@@ -288,16 +293,16 @@ impl Statement<'_> {
         }
     }
 
-    pub(crate) fn reset(&self) -> Result<()> {
+    pub fn reset(&self) -> Result<()> {
         self.db.check(unsafe { sqlite3_reset(self.raw) })
     }
 
-    pub(crate) fn run(&self) -> Result<()> {
+    pub fn run(&self) -> Result<()> {
         self.next()?;
         self.reset()
     }
 
-    pub(crate) fn text(&self, index: i32) -> String {
+    pub fn text(&self, index: i32) -> String {
         unsafe {
             let text = sqlite3_column_text(self.raw, index);
             if text.is_null() {
