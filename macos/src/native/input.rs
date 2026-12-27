@@ -16,6 +16,9 @@ use std::{
     ptr::{self, NonNull},
 };
 
+/// Key codes of the number row, in slot order: 1–9 then 0.
+const DIGIT_KEYS: [u16; 10] = [18, 19, 20, 21, 23, 22, 26, 28, 25, 29];
+
 const DISMISS_EVENTS: [CGEventType; 4] = [
     CGEventType::LeftMouseDown,
     CGEventType::RightMouseDown,
@@ -32,13 +35,14 @@ pub enum Command {
     TapDisabled,
     Backspace,
     Letter(char),
+    /// A number key that has an app or website assigned.
+    App(usize),
 }
 
 #[derive(Default)]
 struct Input {
     config: Config,
     active: bool,
-    muted: bool,
     swallowed: HashSet<u16>,
     queue: VecDeque<Command>,
     action_source: Option<CFRetained<CFRunLoopSource>>,
@@ -117,12 +121,13 @@ pub fn active(active: bool) {
     INPUT.with_borrow_mut(|state| state.active = active);
 }
 
-pub fn pause(paused: bool) {
-    INPUT.with_borrow_mut(|state| state.muted = paused);
-}
-
 pub fn next_command() -> Option<Command> {
     INPUT.with_borrow_mut(|state| state.queue.pop_front())
+}
+
+/// Queues a command for the main loop.
+pub fn post(command: Command) {
+    INPUT.with_borrow_mut(|state| wake(state, command));
 }
 
 fn wake(state: &mut Input, command: Command) {
@@ -182,7 +187,7 @@ unsafe extern "C-unwind" fn on_event(
                 pass
             };
         }
-        if kind != CGEventType::KeyDown || state.muted {
+        if kind != CGEventType::KeyDown {
             return pass;
         }
         if state.swallowed.contains(&code)
@@ -192,12 +197,13 @@ unsafe extern "C-unwind" fn on_event(
         }
 
         let modifiers = CGEvent::flags(Some(event)).0 & MODIFIERS;
-        let command = if matches_shortcut(state.config.activation, code, modifiers) {
-            Some(Command::Toggle)
-        } else if matches_shortcut(state.config.launcher, code, modifiers) {
-            state.active = false;
-            Some(Command::Launcher)
-        } else if !state.active {
+        // The system hotkeys handle these; the tap must let them through.
+        if matches_shortcut(state.config.activation, code, modifiers)
+            || matches_shortcut(state.config.launcher, code, modifiers)
+        {
+            return pass;
+        }
+        let command = if !state.active {
             None
         } else if matches_shortcut(state.config.refresh, code, modifiers) {
             Some(Command::Refresh)
@@ -211,6 +217,12 @@ unsafe extern "C-unwind" fn on_event(
             None
         } else if code == 51 {
             Some(Command::Backspace)
+        } else if let Some(slot) = DIGIT_KEYS.iter().position(|&key| key == code) {
+            state.swallowed.insert(code);
+            (!state.config.apps[slot].is_empty()).then(|| {
+                state.active = false;
+                Command::App(slot)
+            })
         } else {
             let letter = hint_letter(event).filter(|&c| state.config.alphabet.contains(c));
             if letter.is_none() {
@@ -285,6 +297,11 @@ unsafe extern "C" {
         length: *mut usize,
         units: *mut u16,
     ) -> i32;
+}
+
+/// The key code that triggers `key` in the current layout.
+pub fn key_code(key: Key) -> Option<u16> {
+    (0..128).find(|&code| matches_shortcut(Shortcut { modifiers: 0, key }, code, 0))
 }
 
 /// The letter printed on this key in the current layout.

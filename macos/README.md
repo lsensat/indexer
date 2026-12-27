@@ -2,12 +2,16 @@
 
 A native Rust app, built on `objc2` and AppKit, that runs from the menu bar:
 
-- **Launcher** (Option+Space): applications, files found through Spotlight, and sums.
+- **Launcher** (Option+Space): applications, files found through Spotlight (including
+  synced cloud folders), recently used files and sums.
 - **Keyboard hints** (Control+Shift+Space): letters over the controls of the focused
-  **Finder, Safari or Brave** window.
+  window. Number keys open apps or websites you assign.
+- **Settings**: shortcuts, key layout, hint colors, size and dimming, theme, recent
+  files, app shortcuts, and profile import and export.
 
-It does not yet have the Windows app's mail, chat or cloud search. Logic shared with
-Windows lives in `../core`.
+Not yet ported from Windows: email, Slack and Teams search, their accounts, search
+from within hints, app switching shortcuts, double-click hints and storage details.
+Logic shared with Windows lives in `../core`.
 
 ## Build and install
 
@@ -28,19 +32,18 @@ Giving it to other people needs Developer ID signing and notarization.
 
 ## Try it
 
-1. Choose **Enable Permissions** from the menu bar icon and allow Indexer under
-   **Privacy & Security → Accessibility** (and Input Monitoring if asked). Then quit
-   and reopen it. Both global shortcuts need this.
-2. **Option+Space** opens the launcher. Type, move with the arrows, press **Return** to
-   open, **Option+Return** to show the item in Finder, **Escape** to close. Return on a
-   sum copies the result.
-3. In Finder, Safari or Brave, **Control+Shift+Space** shows hints. Type the letters on
-   a badge. **Backspace** removes a letter, **F5** (or **Fn+F5**) refreshes.
-4. **Settings** changes the shortcuts and hint letters. They are stored in
-   `~/Library/Application Support/Indexer/keyboard.conf`.
+1. The two global shortcuts work at once. **Option+Space** opens the launcher. Move with
+   the arrows, press **Return** to open, **Option+Return** to show the item in Finder,
+   **Escape** to close. Return on a sum copies the result.
+2. Hints need permission: choose **Enable Permissions** from the menu bar icon and allow
+   Indexer under **Privacy & Security → Accessibility** (and Input Monitoring if asked),
+   then quit and reopen it.
+3. In any app, **Control+Shift+Space** shows hints. Type the letters on a badge.
+   **Backspace** removes a letter, **F5** (or **Fn+F5**) refreshes.
+4. Settings are stored in `~/Library/Application Support/Indexer/keyboard.conf`.
 
-After rebuilding, macOS may treat the app as new. Remove it from Accessibility and add
-it again if the shortcuts stop working.
+After replacing the app, macOS may treat it as new even though Indexer still appears
+under Accessibility. Remove it from that list and add it again.
 
 ## Verification
 

@@ -83,11 +83,15 @@ pub fn search_term(query: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Whether a Spotlight hit is a document the person would look for.
+/// Whether a Spotlight hit is a document the person would look for. Synced cloud
+/// folders live under Library, so they are the one exception there.
 pub fn is_user_file(path: &Path, home: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(home) else {
         return false;
     };
+    let relative = relative
+        .strip_prefix("Library/CloudStorage")
+        .unwrap_or(relative);
     path.extension().is_none_or(|extension| extension != "app")
         && relative.components().all(|part| {
             let part = part.as_os_str().to_string_lossy();
@@ -98,7 +102,12 @@ pub fn is_user_file(path: &Path, home: &Path) -> bool {
 pub fn results(query: &str, apps: &[App], files: &[PathBuf]) -> Vec<Item> {
     let query = query.trim();
     if query.is_empty() {
-        return Vec::new();
+        // `files` are then the recently used ones, newest first.
+        return files
+            .iter()
+            .take(MAX_RESULTS)
+            .filter_map(|path| Some(file_item(path.file_name()?.to_str()?, path)))
+            .collect();
     }
     let mut items = Vec::new();
     if let Some(answer) = calculator::calculate(query) {
@@ -138,18 +147,25 @@ pub fn results(query: &str, apps: &[App], files: &[PathBuf]) -> Vec<Item> {
         .collect();
     matched.sort();
     let room = MAX_RESULTS.saturating_sub(items.len());
-    items.extend(matched.into_iter().take(room).map(|(_, name, path)| {
-        Item {
-            kind: Kind::File,
-            title: name.to_owned(),
-            subtitle: path
-                .parent()
-                .map(|parent| parent.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            target: path.to_string_lossy().into_owned(),
-        }
-    }));
+    items.extend(
+        matched
+            .into_iter()
+            .take(room)
+            .map(|(_, name, path)| file_item(name, path)),
+    );
     items
+}
+
+fn file_item(name: &str, path: &Path) -> Item {
+    Item {
+        kind: Kind::File,
+        title: name.to_owned(),
+        subtitle: path
+            .parent()
+            .map(|parent| parent.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        target: path.to_string_lossy().into_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -176,7 +192,10 @@ mod tests {
             kinds,
             [[Kind::App; 5].as_slice(), &[Kind::File; 3]].concat()
         );
-        assert!(results("  ", &apps, &files).is_empty());
+        let recent = results("  ", &apps, &files);
+        assert_eq!(recent.len(), MAX_RESULTS);
+        assert!(recent.iter().all(|item| item.kind == Kind::File));
+        assert!(results("", &apps, &[]).is_empty());
     }
 
     #[test]
@@ -208,6 +227,10 @@ mod tests {
         assert_eq!(search_term("a"), None);
         let home = Path::new("/Users/me");
         assert!(is_user_file(Path::new("/Users/me/Documents/a.txt"), home));
+        assert!(is_user_file(
+            Path::new("/Users/me/Library/CloudStorage/OneDrive/a.txt"),
+            home
+        ));
         for path in [
             "/Users/me/Library/a.txt",
             "/Users/me/.ssh/key",

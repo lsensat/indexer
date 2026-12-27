@@ -1,15 +1,18 @@
 //! The macOS app: state, commands and the object that receives AppKit callbacks.
 
 mod ax;
+mod hotkeys;
 mod input;
 mod launcher_window;
+mod notice;
 mod overlay;
+mod settings;
 mod snapshot;
 mod spotlight;
 mod ui;
 
 use crate::{
-    config::{self, Config},
+    config::{self, Config, Theme},
     hints::{Rect, Selection},
     launcher::{self, Item, Kind},
 };
@@ -22,7 +25,8 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSButton, NSControl,
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
+    NSApplicationActivationPolicy, NSBackingStoreType, NSButton, NSControl,
     NSControlTextEditingDelegate, NSPanel, NSPasteboard, NSPasteboardTypeString,
     NSTextFieldDelegate, NSTextView, NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
     NSWorkspaceDidActivateApplicationNotification,
@@ -33,11 +37,15 @@ use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
     path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
 };
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
-    static SETTINGS_OPEN: Cell<bool> = const { Cell::new(false) };
+    /// Set while an alert or the settings window is up, so a second one is not opened.
+    static MODAL_OPEN: Cell<bool> = const { Cell::new(false) };
+    static SETTINGS: RefCell<Option<Rc<settings::Settings>>> = const { RefCell::new(None) };
 }
 
 fn rect(value: Rect) -> NSRect {
@@ -79,13 +87,14 @@ struct Launcher {
 }
 
 impl Launcher {
-    fn open(&mut self, mtm: MainThreadMarker) {
+    fn open(&mut self, mtm: MainThreadMarker, recent_days: u16) {
         let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
         self.apps = launcher::scan_apps(&launcher::application_roots(&home));
         self.files.clear();
         self.items.clear();
         self.generation += 1;
         self.window.open(mtm);
+        self.spotlight.search(self.generation, "", recent_days);
     }
 
     fn close(&mut self) {
@@ -93,10 +102,14 @@ impl Launcher {
         self.window.close();
     }
 
-    fn typed(&mut self, mtm: MainThreadMarker) {
+    fn typed(&mut self, mtm: MainThreadMarker, recent_days: u16) {
         self.generation += 1;
         self.selected = 0;
-        self.spotlight.search(self.generation, &self.window.query());
+        let query = self.window.query();
+        if query.trim().is_empty() {
+            self.files.clear();
+        }
+        self.spotlight.search(self.generation, &query, recent_days);
         self.refresh(mtm);
     }
 
@@ -153,12 +166,35 @@ struct App {
     tap: Option<input::Tap>,
     hints: Option<Hints>,
     launcher: Launcher,
+    hotkeys: hotkeys::HotKeys,
+    notice: Option<notice::Notice>,
+    notices: u64,
+    needs_permission: bool,
 }
 
 impl App {
     fn dismiss(&mut self) {
         input::active(false);
         self.hints.take();
+        self.notice.take();
+    }
+
+    /// Shows a message on screen; it goes away by itself after a few seconds.
+    fn say(&mut self, message: &str) {
+        self.status.tooltip(message);
+        self.notice = Some(notice::Notice::show(self.mtm, message));
+        self.notices += 1;
+        let shown = self.notices;
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(4));
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                with_app(|app| {
+                    if app.notices == shown && app.hints.is_none() {
+                        app.notice.take();
+                    }
+                });
+            });
+        });
     }
 
     fn start_hints(&mut self) {
@@ -166,34 +202,42 @@ impl App {
         self.launcher.close();
         self.connect_keyboard();
         if self.tap.is_none() {
-            self.status
-                .tooltip("Enable Accessibility in System Settings to start keyboard hints.");
+            self.needs_permission = true;
             return;
         }
         let window = match ax::Window::foreground() {
             Ok(window) => window,
             Err(error) => {
-                self.status.tooltip(error);
+                self.say(error);
                 return;
             }
         };
         let targets = window.targets();
         if targets.is_empty() || !window.still_focused() {
-            self.status
-                .tooltip("No actionable controls were exposed in the current window.");
+            self.say("No actionable controls were found in the current window.");
             return;
         }
         let mut selection = Selection::new(&self.config.alphabet, targets.len());
         let positions: Vec<_> = targets.iter().map(|target| target.bounds).collect();
-        let overlay = overlay::Overlay::show(self.mtm, &positions, &selection.labels);
+        let overlay = overlay::Overlay::show(self.mtm, &positions, &selection.labels, &self.config);
         if overlay.len() == 0 {
-            self.status
-                .tooltip("The hint overlay could not be displayed.");
+            self.say("The hint overlay could not be displayed.");
             return;
         }
         selection.keep_visible(|index| overlay.shows_label(index));
         self.status
             .tooltip(&format!("{} controls. Escape closes hints.", overlay.len()));
+        let assigned: Vec<_> = self
+            .config
+            .apps
+            .iter()
+            .enumerate()
+            .filter(|(_, app)| !app.is_empty())
+            .map(|(slot, app)| format!("{} {}", config::slot_key(slot), app_name(app)))
+            .collect();
+        if !assigned.is_empty() {
+            self.notice = Some(notice::Notice::show(self.mtm, &assigned.join("   ·   ")));
+        }
         input::active(true);
         self.hints = Some(Hints {
             window,
@@ -208,7 +252,20 @@ impl App {
         if self.launcher.window.is_open() {
             self.launcher.close();
         } else {
-            self.launcher.open(self.mtm);
+            self.launcher.open(self.mtm, self.config.recent_days);
+        }
+    }
+
+    /// Puts the current settings into effect.
+    fn apply(&mut self) {
+        apply_theme(self.mtm, self.config.theme);
+        input::configure(self.config.clone());
+        self.hotkeys = hotkeys::HotKeys::register(&self.config);
+        if !self.hotkeys.refused.is_empty() {
+            let refused = self.hotkeys.refused.join(", ");
+            self.say(&format!(
+                "Another app already uses {refused}. Choose a different one in Settings."
+            ));
         }
     }
 
@@ -220,9 +277,9 @@ impl App {
             self.tap = input::Tap::install();
         }
         self.status.tooltip(if self.tap.is_some() {
-            "Indexer shortcuts are available."
+            "Indexer is ready."
         } else {
-            "Choose Enable Permissions from the Indexer menu."
+            "Hints need Accessibility: choose Enable Permissions."
         });
     }
 
@@ -238,6 +295,13 @@ impl App {
             Command::Launcher => self.toggle_launcher(),
             Command::Refresh => self.start_hints(),
             Command::Dismiss => self.dismiss(),
+            Command::App(slot) => {
+                let target = self.config.apps[slot].clone();
+                self.dismiss();
+                if !open_target(&target) {
+                    self.say(&format!("Could not open {}.", app_name(&target)));
+                }
+            }
             Command::TapDisabled => {
                 self.dismiss();
                 self.tap.take();
@@ -268,15 +332,59 @@ impl App {
                     return;
                 };
                 input::active(false);
+                self.notice.take();
                 // Hide before an action that can open a menu or move focus.
                 drop(overlay);
                 if window.still_focused() && !targets[index].activate() {
-                    self.status.tooltip(
-                        "That control could not be activated. Refresh hints and try again.",
-                    );
+                    self.say("That control could not be activated. Refresh hints and try again.");
                 }
             }
         }
+    }
+}
+
+fn app_name(target: &str) -> String {
+    if config::is_web_address(target) {
+        return "Link".into();
+    }
+    Path::new(target).file_stem().map_or_else(
+        || target.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+fn open_target(target: &str) -> bool {
+    let target = NSString::from_str(target);
+    let url = if config::is_web_address(&target.to_string()) {
+        NSURL::URLWithString(&target)
+    } else {
+        Some(NSURL::fileURLWithPath(&target))
+    };
+    url.is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
+}
+
+fn apply_theme(mtm: MainThreadMarker, theme: Theme) {
+    let name = match theme {
+        Theme::System => None,
+        Theme::Light => Some(unsafe { NSAppearanceNameAqua }),
+        Theme::Dark => Some(unsafe { NSAppearanceNameDarkAqua }),
+    };
+    let appearance = name.and_then(NSAppearance::appearanceNamed);
+    NSApplication::sharedApplication(mtm).setAppearance(appearance.as_deref());
+}
+
+fn current_settings() -> Option<Rc<settings::Settings>> {
+    SETTINGS.with_borrow(Clone::clone)
+}
+
+/// Handles a command, then shows anything that must wait until the state is free.
+fn run_command(command: Command) {
+    let needs_permission = with_app(|app| {
+        app.handle(command);
+        std::mem::take(&mut app.needs_permission).then_some(app.mtm)
+    });
+    if let Some(Some(mtm)) = needs_permission {
+        enable_permissions(mtm);
     }
 }
 
@@ -294,7 +402,7 @@ define_class!(
     impl Controller {
         #[unsafe(method(showHints:))]
         fn show_hints(&self, _sender: Option<&AnyObject>) {
-            with_app(|app| app.handle(Command::Toggle));
+            run_command(Command::Toggle);
         }
 
         #[unsafe(method(showLauncher:))]
@@ -309,12 +417,47 @@ define_class!(
 
         #[unsafe(method(saveSettings:))]
         fn save_settings(&self, _sender: Option<&AnyObject>) {
-            NSApplication::sharedApplication(self.mtm()).stopModalWithCode(ui::SAVE_RESPONSE);
+            NSApplication::sharedApplication(self.mtm()).stopModalWithCode(settings::SAVE_RESPONSE);
         }
 
         #[unsafe(method(cancelSettings:))]
         fn cancel_settings(&self, _sender: Option<&AnyObject>) {
-            NSApplication::sharedApplication(self.mtm()).stopModalWithCode(ui::CANCEL_RESPONSE);
+            NSApplication::sharedApplication(self.mtm()).stopModalWithCode(settings::CANCEL_RESPONSE);
+        }
+
+        #[unsafe(method(useLayout:))]
+        fn use_layout(&self, sender: &NSButton) {
+            if let Some(settings) = current_settings() {
+                settings.use_layout(sender.tag() as usize);
+            }
+        }
+
+        #[unsafe(method(chooseApp:))]
+        fn choose_app(&self, sender: &NSButton) {
+            if let Some(settings) = current_settings() {
+                settings.choose_app(self.mtm(), sender.tag() as usize);
+            }
+        }
+
+        #[unsafe(method(importSettings:))]
+        fn import_settings(&self, _sender: Option<&AnyObject>) {
+            if let Some(settings) = current_settings() {
+                settings.import(self.mtm());
+            }
+        }
+
+        #[unsafe(method(exportSettings:))]
+        fn export_settings(&self, _sender: Option<&AnyObject>) {
+            if let Some(settings) = current_settings() {
+                settings.export(self.mtm());
+            }
+        }
+
+        #[unsafe(method(restoreDefaults:))]
+        fn restore_defaults(&self, _sender: Option<&AnyObject>) {
+            if let Some(settings) = current_settings() {
+                settings.restore_defaults();
+            }
         }
 
         #[unsafe(method(enablePermissions:))]
@@ -349,7 +492,7 @@ define_class!(
     unsafe impl NSControlTextEditingDelegate for Controller {
         #[unsafe(method(controlTextDidChange:))]
         fn text_changed(&self, _notification: &NSNotification) {
-            with_app(|app| app.launcher.typed(app.mtm));
+            with_app(|app| app.launcher.typed(app.mtm, app.config.recent_days));
         }
 
         #[unsafe(method(control:textView:doCommandBySelector:))]
@@ -393,31 +536,71 @@ fn launcher_key(app: &mut App, command: Sel) -> bool {
     true
 }
 
+fn information(app: &App) -> String {
+    let accessibility = if unsafe { AXIsProcessTrusted() } {
+        "Allowed"
+    } else {
+        "Not allowed. Hints will not work until you choose Enable Permissions in the menu."
+    };
+    let shortcuts = if app.hotkeys.refused.is_empty() {
+        "Registered".to_owned()
+    } else {
+        format!("Taken by another app: {}", app.hotkeys.refused.join(", "))
+    };
+    format!(
+        "Indexer for macOS {}\n\nAccessibility permission: {accessibility}\n\n\
+         Global shortcuts: {shortcuts}\n\n\
+         Settings file: ~/Library/Application Support/Indexer/keyboard.conf\n\n\
+         Not yet available on macOS: email, Slack and Teams search.",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 fn open_settings(controller: &Controller) {
-    if SETTINGS_OPEN.replace(true) {
+    if MODAL_OPEN.replace(true) {
         return;
     }
     let mtm = controller.mtm();
-    let config = with_app(|app| {
+    let state = with_app(|app| {
         app.dismiss();
         app.launcher.close();
-        app.config.clone()
-    })
-    .unwrap_or_default();
-    input::pause(true);
-    let updated = ui::Settings::new(mtm, controller, &config).run(mtm);
-    input::pause(false);
-    SETTINGS_OPEN.set(false);
-    if let Some(updated) = updated {
-        input::configure(updated.clone());
-        with_app(|app| {
+        let information = information(app);
+        // Release the keys so they can be typed into the shortcut fields.
+        app.hotkeys = hotkeys::HotKeys::default();
+        (app.config.clone(), information)
+    });
+    let (config, information) = state.unwrap_or_default();
+    let settings = Rc::new(settings::Settings::new(
+        mtm,
+        controller,
+        &config,
+        &information,
+    ));
+    SETTINGS.set(Some(settings.clone()));
+    let updated = settings.run(mtm);
+    SETTINGS.set(None);
+    MODAL_OPEN.set(false);
+    with_app(|app| {
+        let saved = updated.is_some();
+        if let Some(updated) = updated {
             app.config = updated;
-            app.status.tooltip("Keyboard shortcuts saved.");
-        });
-    }
+        }
+        app.apply();
+        if saved && app.hotkeys.refused.is_empty() {
+            app.say("Settings saved.");
+        }
+    });
 }
 
 fn enable_permissions(mtm: MainThreadMarker) {
+    if MODAL_OPEN.replace(true) {
+        return;
+    }
+    request_permissions(mtm);
+    MODAL_OPEN.set(false);
+}
+
+fn request_permissions(mtm: MainThreadMarker) {
     with_app(App::dismiss);
     ui::request_permissions();
     let connected = with_app(|app| {
@@ -448,7 +631,7 @@ fn enable_permissions(mtm: MainThreadMarker) {
 unsafe extern "C-unwind" fn on_work(_: *mut c_void) {
     autoreleasepool(|_| {
         while let Some(command) = input::next_command() {
-            with_app(|app| app.handle(command));
+            run_command(command);
         }
     });
 }
@@ -481,7 +664,7 @@ pub fn run() {
         return;
     }
 
-    if input::install_action_source(on_work).is_none() {
+    if input::install_action_source(on_work).is_none() || !hotkeys::install_handler() {
         ui::alert(
             mtm,
             "Indexer could not start",
@@ -493,7 +676,6 @@ pub fn run() {
         ui::alert(mtm, "Indexer shortcut settings", &error);
         Config::default()
     });
-    input::configure(config.clone());
     ui::install_edit_menu(mtm);
     unsafe {
         NSWorkspace::sharedWorkspace()
@@ -506,6 +688,10 @@ pub fn run() {
             );
     }
     let mut app = App {
+        hotkeys: hotkeys::HotKeys::default(),
+        notice: None,
+        notices: 0,
+        needs_permission: false,
         mtm,
         status: ui::Status::new(mtm, &controller),
         config,
@@ -522,6 +708,7 @@ pub fn run() {
         },
     };
     app.connect_keyboard();
+    app.apply();
     APP.with_borrow_mut(|state| *state = Some(app));
     application.run();
     APP.with_borrow_mut(Option::take);

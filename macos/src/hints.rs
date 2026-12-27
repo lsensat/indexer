@@ -60,18 +60,6 @@ impl Rect {
     }
 }
 
-pub fn is_supported_app(bundle: &str) -> bool {
-    matches!(
-        bundle,
-        "com.apple.finder"
-            | "com.apple.Safari"
-            | "com.apple.SafariTechnologyPreview"
-            | "com.brave.Browser"
-            | "com.brave.Browser.beta"
-            | "com.brave.Browser.nightly"
-    )
-}
-
 pub struct Selection {
     pub labels: Vec<String>,
     prefix: String,
@@ -125,18 +113,18 @@ impl Selection {
 
 pub fn badge_positions(
     screen: Rect,
+    height: f64,
     targets: impl IntoIterator<Item = (Rect, f64)>,
 ) -> Vec<Option<Rect>> {
     let mut occupied = Vec::new();
     let mut placements = Vec::new();
     for (target, width) in targets {
-        let height = 18.0;
         let x = target.right() + 2.0;
         let y = target.origin.y;
         let slot = [
             (x, y),
-            (x, y - 20.0),
-            (x, y + 20.0),
+            (x, y - height - 2.0),
+            (x, y + height + 2.0),
             (target.origin.x - width - 2.0, y),
             (target.right() - width, y - height - 2.0),
             (target.origin.x, target.bottom() + 2.0),
@@ -202,7 +190,7 @@ mod tests {
     fn omitted_badges_do_not_consume_hint_prefixes() {
         let screen = Rect::new(0.0, 0.0, 200.0, 160.0);
         let target = Rect::new(72.0, 55.0, 24.0, 24.0);
-        let placements = badge_positions(screen, std::iter::repeat_n((target, 16.0), 30));
+        let placements = badge_positions(screen, 18.0, std::iter::repeat_n((target, 16.0), 30));
         assert!(placements.iter().any(Option::is_none));
         let mut selection = Selection::new("ASDFGH", placements.len());
         selection.keep_visible(|index| placements[index].is_some());
@@ -219,7 +207,11 @@ mod tests {
         let display = Rect::new(-1440.0, -250.0, 1440.0, 900.0);
         let target = Rect::new(-300.0, 20.0, 65.0, 25.0);
         let edge = Rect::new(-25.0, 630.0, 25.0, 20.0);
-        let badges = badge_positions(display, [(target, 16.0), (target, 16.0), (edge, 30.0)]);
+        let badges = badge_positions(
+            display,
+            18.0,
+            [(target, 16.0), (target, 16.0), (edge, 30.0)],
+        );
         let badges: Vec<_> = badges.into_iter().map(Option::unwrap).collect();
         assert!(badges[0].intersection(target).is_none());
         assert!(badges[0].intersection(badges[1]).is_none());

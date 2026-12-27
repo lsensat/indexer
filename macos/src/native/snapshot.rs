@@ -1,7 +1,7 @@
 //! `--snapshot <folder>` builds every window and saves it as a picture. CI runs it to
 //! check that the AppKit calls work and to show the layout, without any permission.
 
-use super::{Controller, launcher_window, overlay, ui};
+use super::{Controller, hotkeys, launcher_window, notice, overlay, settings, ui};
 use crate::{config::Config, hints::Rect, launcher};
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
@@ -31,8 +31,12 @@ pub fn save(mtm: MainThreadMarker, controller: &Controller, folder: &Path) -> Re
     write(mtm, &content, &folder.join("launcher.png"))?;
     window.close();
 
-    let settings = ui::Settings::new(mtm, controller, &Config::default());
-    write(mtm, &settings.content, &folder.join("settings.png"))?;
+    let settings = settings::Settings::new(mtm, controller, &Config::default(), "Information");
+    let content = settings.window.contentView().ok_or("No settings view.")?;
+    for page in 0..settings.tabs.numberOfTabViewItems() {
+        settings.tabs.selectTabViewItemAtIndex(page);
+        write(mtm, &content, &folder.join(format!("settings-{page}.png")))?;
+    }
     // Nothing has activated the app here, which is when a panel would stay hidden.
     settings.present();
     if !settings.window.isVisible() || settings.window.hidesOnDeactivate() {
@@ -42,8 +46,18 @@ pub fn save(mtm: MainThreadMarker, controller: &Controller, folder: &Path) -> Re
 
     // Badges are only checked for construction; they need another app's window.
     let targets = [Rect::new(100.0, 100.0, 80.0, 24.0)];
-    let overlay = overlay::Overlay::show(mtm, &targets, &["A".to_owned()]);
+    let overlay = overlay::Overlay::show(mtm, &targets, &["A".to_owned()], &Config::default());
     println!("{} hint badge shown", overlay.len());
+    drop(notice::Notice::show(mtm, "Notice"));
+
+    if !hotkeys::install_handler() {
+        return Err("The hotkey handler could not be installed.".into());
+    }
+    let keys = hotkeys::HotKeys::register(&Config::default());
+    if !keys.refused.is_empty() {
+        return Err(format!("Could not register {}.", keys.refused.join(", ")));
+    }
+    println!("global shortcuts registered");
     Ok(())
 }
 

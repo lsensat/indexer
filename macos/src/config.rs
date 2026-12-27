@@ -89,12 +89,56 @@ impl fmt::Display for Shortcut {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
+/// Number keys that open an assigned app or website while hints show: 1–9 then 0.
+pub const APP_SLOTS: usize = 10;
+
+pub fn slot_key(slot: usize) -> usize {
+    (slot + 1) % APP_SLOTS
+}
+
+/// Hint letters that put each layout's home row first.
+pub const LAYOUTS: [(&str, &str); 3] = [
+    ("QWERTY", "ASDFGHJKLQWERTYUIOPZXCVBNM"),
+    ("AZERTY", "QSDFGHJKLMAZERTYUIOPWXCVBN"),
+    ("QWERTZ", "ASDFGHJKLQWERTZUIOPYXCVBNM"),
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub activation: Shortcut,
     pub launcher: Shortcut,
     pub refresh: Shortcut,
     pub alphabet: String,
+    pub theme: Theme,
+    /// Colors as `#RRGGBB`.
+    pub hint_background: String,
+    pub hint_text: String,
+    pub hint_size: u8,
+    pub dim_percent: u8,
+    /// Days of recently used files the empty launcher lists; 0 hides them.
+    pub recent_days: u16,
+    /// An application path or web address per number key, or empty.
+    pub apps: [String; APP_SLOTS],
 }
 
 impl Default for Config {
@@ -112,7 +156,14 @@ impl Default for Config {
                 modifiers: 0,
                 key: Key::Function(5),
             },
-            alphabet: "ASDFGHJKLQWERTYUIOPZXCVBNM".into(),
+            alphabet: LAYOUTS[0].1.into(),
+            theme: Theme::System,
+            hint_background: "#A3F2C2".into(),
+            hint_text: "#000000".into(),
+            hint_size: 12,
+            dim_percent: 0,
+            recent_days: 7,
+            apps: Default::default(),
         }
     }
 }
@@ -148,10 +199,57 @@ impl Config {
             launcher,
             refresh,
             alphabet,
+            ..Self::default()
         })
     }
 
-    fn parse(text: &str) -> Result<Self, String> {
+    /// Sets one of the settings that is not a shortcut or the hint alphabet.
+    pub fn set(&mut self, field: &str, value: &str) -> Result<(), String> {
+        let value = value.trim();
+        let number = |low: u16, high: u16, label: &str| {
+            value
+                .parse::<u16>()
+                .ok()
+                .filter(|number| (low..=high).contains(number))
+                .ok_or_else(|| format!("{label} must be between {low} and {high}."))
+        };
+        let color = |label: &str| {
+            parse_color(value)
+                .map(|_| value.to_ascii_uppercase())
+                .ok_or_else(|| format!("{label} must be a color such as #00D2FF."))
+        };
+        match field {
+            "theme" => {
+                self.theme = Theme::ALL
+                    .into_iter()
+                    .find(|theme| theme.name() == value)
+                    .ok_or("Theme must be system, light or dark.")?;
+            }
+            "hint_background" => self.hint_background = color("Hint background")?,
+            "hint_text" => self.hint_text = color("Hint text color")?,
+            "hint_size" => self.hint_size = number(12, 22, "Hint size")? as u8,
+            "dim_percent" => self.dim_percent = number(0, 90, "Overlay dimming")? as u8,
+            "recent_days" => self.recent_days = number(0, 365, "Recent file lookback")?,
+            _ => {
+                let slot = field
+                    .strip_prefix("app_")
+                    .and_then(|key| key.parse::<usize>().ok())
+                    .filter(|&key| key < APP_SLOTS)
+                    .map(|key| (key + APP_SLOTS - 1) % APP_SLOTS)
+                    .ok_or_else(|| format!("Unknown settings field '{field}'."))?;
+                if !value.is_empty() && !valid_app(value) {
+                    return Err(format!(
+                        "App shortcut {} must be a full path or a web address.",
+                        slot_key(slot)
+                    ));
+                }
+                self.apps[slot] = value.to_owned();
+            }
+        }
+        Ok(())
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
         let defaults = Self::default();
         let default_activation = defaults.activation.to_string();
         let default_launcher = defaults.launcher.to_string();
@@ -160,6 +258,7 @@ impl Config {
         let mut launcher = default_launcher.as_str();
         let mut refresh = default_refresh.as_str();
         let mut alphabet = defaults.alphabet.as_str();
+        let mut others = Vec::new();
         for line in text.lines().map(str::trim) {
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -172,18 +271,60 @@ impl Config {
                 "launcher" => launcher = value.trim(),
                 "refresh" => refresh = value.trim(),
                 "hint_letters" => alphabet = value.trim(),
-                _ => return Err(format!("Unknown settings field '{}'.", field.trim())),
+                field => others.push((field, value)),
             }
         }
-        Self::from_fields(activation, launcher, refresh, alphabet)
+        let mut config = Self::from_fields(activation, launcher, refresh, alphabet)?;
+        for (field, value) in others {
+            config.set(field, value)?;
+        }
+        Ok(config)
     }
 
-    fn serialize(&self) -> String {
-        format!(
-            "activate={}\nlauncher={}\nrefresh={}\nhint_letters={}\n",
-            self.activation, self.launcher, self.refresh, self.alphabet
-        )
+    pub fn serialize(&self) -> String {
+        let mut text = format!(
+            "activate={}\nlauncher={}\nrefresh={}\nhint_letters={}\ntheme={}\n\
+             hint_background={}\nhint_text={}\nhint_size={}\ndim_percent={}\nrecent_days={}\n",
+            self.activation,
+            self.launcher,
+            self.refresh,
+            self.alphabet,
+            self.theme.name(),
+            self.hint_background,
+            self.hint_text,
+            self.hint_size,
+            self.dim_percent,
+            self.recent_days,
+        );
+        for (slot, app) in self.apps.iter().enumerate() {
+            if !app.is_empty() {
+                text.push_str(&format!("app_{}={app}\n", slot_key(slot)));
+            }
+        }
+        text
     }
+}
+
+pub fn parse_color(value: &str) -> Option<[u8; 3]> {
+    let digits = value.strip_prefix('#')?;
+    if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let number = u32::from_str_radix(digits, 16).ok()?;
+    let [_, red, green, blue] = number.to_be_bytes();
+    Some([red, green, blue])
+}
+
+pub fn is_web_address(value: &str) -> bool {
+    ["https://", "http://"].iter().any(|scheme| {
+        value
+            .strip_prefix(scheme)
+            .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+    }) && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn valid_app(value: &str) -> bool {
+    is_web_address(value) || (value.starts_with('/') && !value.chars().any(char::is_control))
 }
 
 fn settings_path() -> Result<PathBuf, String> {
@@ -200,12 +341,15 @@ pub fn load() -> Result<Config, String> {
 }
 
 pub fn save(config: &Config) -> Result<(), String> {
-    let path = settings_path()?;
+    write(config, &settings_path()?)
+}
+
+pub fn write(config: &Config, path: &std::path::Path) -> Result<(), String> {
     let staging = path.with_extension(format!("{}.tmp", std::process::id()));
     let write = || {
         fs::create_dir_all(path.parent().unwrap())?;
         fs::write(&staging, config.serialize())?;
-        fs::rename(&staging, &path)
+        fs::rename(&staging, path)
     };
     write().map_err(|error| format!("Could not save the shortcut settings. {error}"))
 }
@@ -250,5 +394,34 @@ mod tests {
             assert!(Config::from_fields(activate, "Alt+Space", refresh, letters).is_err());
         }
         assert!(Config::from_fields("Ctrl+H", "Ctrl+H", "F5", "ASDFGH").is_err());
+    }
+
+    #[test]
+    fn every_setting_survives_saving_and_bad_values_are_refused() {
+        let mut config = Config::default();
+        for (field, value) in [
+            ("theme", "dark"),
+            ("hint_background", "#00d2ff"),
+            ("hint_size", "18"),
+            ("dim_percent", "40"),
+            ("recent_days", "0"),
+            ("app_1", "/Applications/Safari.app"),
+            ("app_0", "https://example.com/a?b=c"),
+        ] {
+            config.set(field, value).unwrap();
+        }
+        assert_eq!(config.apps[0], "/Applications/Safari.app");
+        assert_eq!(config.apps[9], "https://example.com/a?b=c");
+        assert_eq!(Config::parse(&config.serialize()).unwrap(), config);
+        for (field, value) in [
+            ("hint_size", "40"),
+            ("hint_text", "blue"),
+            ("app_2", "relative/path"),
+            ("app_2", "file:///etc/passwd"),
+            ("app_11", ""),
+            ("unknown", "1"),
+        ] {
+            assert!(config.set(field, value).is_err(), "{field}={value}");
+        }
     }
 }

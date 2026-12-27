@@ -1,7 +1,10 @@
 //! Click-through panels that draw the hint badges over each display.
 
 use super::{rect, window};
-use crate::hints::{Rect, Selection, badge_positions};
+use crate::{
+    config::{Config, parse_color},
+    hints::{Rect, Selection, badge_positions},
+};
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{
     NSColor, NSFont, NSPanel, NSStatusWindowLevel, NSTextAlignment, NSTextField,
@@ -16,7 +19,13 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    pub fn show(mtm: MainThreadMarker, targets: &[Rect], labels: &[String]) -> Self {
+    pub fn show(
+        mtm: MainThreadMarker,
+        targets: &[Rect],
+        labels: &[String],
+        config: &Config,
+    ) -> Self {
+        let size = f64::from(config.hint_size);
         let mut output = Self {
             panels: Vec::new(),
             fields: Vec::new(),
@@ -70,18 +79,26 @@ impl Overlay {
                 screen.size.height,
             );
             let panel = panel(mtm, frame);
+            if config.dim_percent > 0 {
+                let dim = f64::from(config.dim_percent) / 100.0;
+                panel.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+                    0.0, 0.0, 0.0, dim,
+                )));
+            }
             let Some(content) = panel.contentView() else {
                 continue;
             };
             let badges = badge_positions(
                 screen,
+                size + 6.0,
                 group.iter().map(|&(index, frame)| {
-                    (frame, (labels[index].len() as f64 * 8.0 + 8.0).max(16.0))
+                    let width = labels[index].len() as f64 * size * 0.7 + 8.0;
+                    (frame, width.max(size + 4.0))
                 }),
             );
             for ((index, _), badge) in group.into_iter().zip(badges) {
                 let Some(badge) = badge else { continue };
-                let field = badge_field(mtm, badge.local_appkit(screen), &labels[index]);
+                let field = badge_field(mtm, badge.local_appkit(screen), &labels[index], config);
                 content.addSubview(&field);
                 output.fields.push((index, field));
             }
@@ -130,15 +147,28 @@ fn panel(mtm: MainThreadMarker, frame: Rect) -> Retained<NSPanel> {
     panel
 }
 
-pub fn badge_field(mtm: MainThreadMarker, frame: Rect, label: &str) -> Retained<NSTextField> {
+fn color(value: &str) -> Retained<NSColor> {
+    let [red, green, blue] = parse_color(value)
+        .unwrap_or_default()
+        .map(|part| f64::from(part) / 255.0);
+    NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, 1.0)
+}
+
+fn badge_field(
+    mtm: MainThreadMarker,
+    frame: Rect,
+    label: &str,
+    config: &Config,
+) -> Retained<NSTextField> {
     let field = NSTextField::labelWithString(&NSString::from_str(label), mtm);
     field.setFrame(rect(frame));
     field.setDrawsBackground(true);
-    field.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
-        0.64, 0.95, 0.76, 1.0,
+    field.setBackgroundColor(Some(&color(&config.hint_background)));
+    field.setTextColor(Some(&color(&config.hint_text)));
+    field.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(
+        f64::from(config.hint_size),
+        0.30,
     )));
-    field.setTextColor(Some(&NSColor::blackColor()));
-    field.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(12.0, 0.30)));
     field.setAlignment(NSTextAlignment::Center);
     field
 }

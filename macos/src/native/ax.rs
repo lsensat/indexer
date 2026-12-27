@@ -1,6 +1,6 @@
 //! Reading and pressing the controls of the focused window through Accessibility.
 
-use crate::hints::{Rect, is_supported_app};
+use crate::hints::Rect;
 use objc2_app_kit::NSWorkspace;
 use objc2_application_services::{
     AXCopyMultipleAttributeOptions, AXError, AXUIElement, AXValue, AXValueType,
@@ -37,12 +37,14 @@ pub struct Window {
 impl Window {
     pub fn foreground() -> Result<Self, &'static str> {
         let (pid, bundle) = front_app().ok_or("No frontmost application was found.")?;
-        if !is_supported_app(&bundle) {
-            return Err("Switch to Finder, Safari, or Brave to use hints.");
-        }
         let app = unsafe { AXUIElement::new_application(pid) };
         unsafe { app.set_messaging_timeout(0.10) };
-        if bundle.starts_with("com.brave.Browser") {
+        let chromium = [
+            "com.brave.Browser",
+            "com.google.Chrome",
+            "com.microsoft.edgemac",
+        ];
+        if chromium.iter().any(|browser| bundle.starts_with(browser)) {
             // Chromium builds the web accessibility tree on demand for assistive clients.
             let key = CFString::from_static_str("AXEnhancedUserInterface");
             let enabled = attribute(&app, "AXEnhancedUserInterface")
@@ -52,8 +54,7 @@ impl Window {
                 unsafe { app.set_attribute_value(&key, yes) };
             }
         }
-        let element =
-            focused_window(&app).ok_or("Open a window in Finder, Safari, or Brave first.")?;
+        let element = focused_window(&app).ok_or("Open a window first, then show hints.")?;
         let bounds =
             element_bounds(&element).ok_or("The current window did not expose its location.")?;
         Ok(Self {
