@@ -463,7 +463,16 @@ define_class!(
                 return;
             };
             if let Some(file) = settings.choose_client_file(self.mtm()) {
-                with_app(|app| app.mail.connect(file));
+                // Signing in is asking for the mail to be indexed.
+                settings.index_gmail();
+                with_app(|app| {
+                    app.config.gmail = true;
+                    if let Err(error) = config::save(&app.config) {
+                        app.say(&error);
+                    }
+                    app.mail.set_enabled(true);
+                    app.mail.connect(file);
+                });
             }
         }
 

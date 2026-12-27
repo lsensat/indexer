@@ -10,9 +10,9 @@ use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, runtime::Sel, sel};
 use objc2_app_kit::{
     NSBezelStyle, NSButton, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSFont,
     NSModalResponseOK, NSOpenPanel, NSPanel, NSPopUpButton, NSSavePanel, NSTabView, NSTabViewItem,
-    NSTextField, NSView, NSWindowStyleMask,
+    NSTextField, NSView, NSWindowStyleMask, NSWorkspace,
 };
-use objc2_foundation::NSString;
+use objc2_foundation::{NSArray, NSString, NSURL};
 use std::path::PathBuf;
 
 const WIDTH: f64 = 760.0;
@@ -316,13 +316,17 @@ impl Settings {
         note(
             mtm,
             &email,
-            "Sign in asks for the OAuth client JSON of a Google \"Desktop app\", the same \
-             file the Windows app uses, then opens your browser. Access is read-only and the \
-             sign-in is kept in your Keychain. Search with @m.\n\nSaving with indexing off \
-             deletes the local mail index.\n\nMicrosoft mail, Slack and Teams are not \
-             built for macOS yet.",
-            60.0,
-            140.0,
+            &format!(
+                "Signing in first asks for a file, not an app: the OAuth client JSON of a \
+                 Google \"Desktop app\", the same one the Windows app uses. Then your browser \
+                 opens. Access is read-only and the sign-in is kept in your Keychain. Search \
+                 with @m.\n\nYour default mail app is {}. For now, results open in Gmail in \
+                 your browser.\n\nSaving with indexing off deletes the local mail index.\n\n\
+                 Microsoft mail, Slack and Teams are not built for macOS yet.",
+                default_mail_app()
+            ),
+            40.0,
+            170.0,
         );
 
         let profiles = page(mtm, &tabs, "Profiles");
@@ -464,8 +468,7 @@ impl Settings {
         chooser.setCanChooseFiles(true);
         chooser.setCanChooseDirectories(false);
         chooser.setDirectoryURL(
-            objc2_foundation::NSURL::URLWithString(&NSString::from_str("file:///Applications/"))
-                .as_deref(),
+            NSURL::URLWithString(&NSString::from_str("file:///Applications/")).as_deref(),
         );
         if chooser.runModal() == NSModalResponseOK
             && let Some(path) = chooser.URL().and_then(|url| url.path())
@@ -543,12 +546,41 @@ impl Settings {
         saved.map_err(|error| self.say(&error)).ok()
     }
 
+    /// Asks for the file Google issues for an app registration, not for an application.
+    #[allow(deprecated)] // The replacement needs another framework binding.
     pub fn choose_client_file(&self, mtm: MainThreadMarker) -> Option<PathBuf> {
         let chooser = NSOpenPanel::openPanel(mtm);
+        chooser.setMessage(Some(&NSString::from_str(
+            "Choose your Google OAuth client file (client_secret_….json), \
+             downloaded from Google Cloud Console. It is not a mail app.",
+        )));
+        chooser.setPrompt(Some(&NSString::from_str("Use this file")));
+        chooser.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&[NSString::from_str(
+            "json",
+        )])));
+        let home = std::env::var("HOME").unwrap_or_default();
+        let downloads = NSString::from_str(&format!("{home}/Downloads"));
+        chooser.setDirectoryURL(Some(&NSURL::fileURLWithPath(&downloads)));
         if chooser.runModal() != NSModalResponseOK {
             return None;
         }
         let path = chooser.URL().and_then(|url| url.path())?;
         Some(PathBuf::from(path.to_string()))
     }
+
+    pub fn index_gmail(&self) {
+        set_checked(&self.gmail, true);
+    }
+}
+
+fn default_mail_app() -> String {
+    NSURL::URLWithString(&NSString::from_str("mailto:"))
+        .and_then(|url| NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&url))
+        .and_then(|url| url.path())
+        .and_then(|path| {
+            let name = PathBuf::from(path.to_string());
+            name.file_stem()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "none found".into())
 }
