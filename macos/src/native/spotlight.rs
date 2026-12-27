@@ -37,8 +37,9 @@ impl Spotlight {
                         continue;
                     }
                     let used = format!(
-                        "kMDItemLastUsedDate >= $time.today(-{recent_days}) && \
-                         kMDItemContentTypeTree != 'public.folder'"
+                        "(kMDItemLastUsedDate >= $time.today(-{recent_days}) || \
+                         kMDItemFSContentChangeDate >= $time.today(-{recent_days})) && \
+                         kMDItemContentType != 'public.folder'"
                     );
                     vec![used]
                 } else {
@@ -64,7 +65,8 @@ impl Spotlight {
                     .flat_map(|output| BufReader::new(output).lines().map_while(Result::ok))
                     .map(PathBuf::from)
                     .filter(|path| is_user_file(path, &home))
-                    .take(LIMIT)
+                    // Recent files are sorted afterwards, so more of them are needed.
+                    .take(if recent { LIMIT * 10 } else { LIMIT })
                     .collect();
                 let _ = child.kill();
                 let _ = child.wait();

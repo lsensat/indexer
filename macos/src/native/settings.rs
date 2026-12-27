@@ -41,6 +41,7 @@ pub struct Settings {
     recent_days: Retained<NSTextField>,
     apps: Vec<Retained<NSTextField>>,
     status: Retained<NSTextField>,
+    indexed: Retained<NSTextField>,
 }
 
 fn text(field: &NSTextField) -> String {
@@ -244,7 +245,11 @@ impl Settings {
         }
 
         let about = page(mtm, &tabs, "Information");
-        note(mtm, &about, information, 120.0, 250.0);
+        note(mtm, &about, information, 220.0, 150.0);
+        let indexed = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
+        indexed.setFrame(rect(Rect::new(20.0, 12.0, PAGE_WIDTH - 40.0, 200.0)));
+        indexed.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+        about.addSubview(&indexed);
 
         let status = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
         status.setFrame(rect(Rect::new(20.0, 10.0, 400.0, 36.0)));
@@ -271,9 +276,14 @@ impl Settings {
             recent_days,
             apps,
             status,
+            indexed,
         };
         settings.fill(config);
         settings
+    }
+
+    pub fn show_indexed(&self, report: &str) {
+        set_text(&self.indexed, report);
     }
 
     fn fill(&self, config: &Config) {

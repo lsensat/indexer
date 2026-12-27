@@ -74,8 +74,34 @@ pub fn scan_apps(roots: &[PathBuf]) -> Vec<App> {
     apps
 }
 
+/// Shown under the empty search field.
+pub const TIPS: &str = "@a apps  ·  @d documents  ·  = calculate  ·  ↑↓ move  ·  \
+                        ⏎ open  ·  ⌥⏎ show in Finder  ·  esc close";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    All,
+    Apps,
+    Files,
+}
+
+/// Splits a leading `@a`, `@app`, `@d` or `@doc` from the words to search for.
+pub fn scoped(query: &str) -> (Scope, &str) {
+    let query = query.trim();
+    let (first, rest) = query.split_once(char::is_whitespace).unwrap_or((query, ""));
+    match first.to_ascii_lowercase().as_str() {
+        "@a" | "@app" => (Scope::Apps, rest.trim()),
+        "@d" | "@doc" => (Scope::Files, rest.trim()),
+        _ => (Scope::All, query),
+    }
+}
+
 /// The word to hand to Spotlight; the full query then ranks what it returns.
 pub fn search_term(query: &str) -> Option<String> {
+    let (scope, query) = scoped(query);
+    if scope == Scope::Apps {
+        return None;
+    }
     query
         .split(|c: char| c.is_whitespace() || c == '*')
         .max_by_key(|word| word.chars().count())
@@ -100,8 +126,11 @@ pub fn is_user_file(path: &Path, home: &Path) -> bool {
 }
 
 pub fn results(query: &str, apps: &[App], files: &[PathBuf]) -> Vec<Item> {
-    let query = query.trim();
+    let (scope, query) = scoped(query);
     if query.is_empty() {
+        if scope == Scope::Apps {
+            return apps.iter().take(MAX_RESULTS).map(app_item).collect();
+        }
         // `files` are then the recently used ones, newest first.
         return files
             .iter()
@@ -110,7 +139,9 @@ pub fn results(query: &str, apps: &[App], files: &[PathBuf]) -> Vec<Item> {
             .collect();
     }
     let mut items = Vec::new();
-    if let Some(answer) = calculator::calculate(query) {
+    if scope == Scope::All
+        && let Some(answer) = calculator::calculate(query)
+    {
         items.push(match answer {
             Ok(value) => Item {
                 kind: Kind::Answer,
@@ -128,18 +159,20 @@ pub fn results(query: &str, apps: &[App], files: &[PathBuf]) -> Vec<Item> {
     }
     let mut matched: Vec<(Rank, &App)> = apps
         .iter()
+        .filter(|_| scope != Scope::Files)
         .filter_map(|app| Some((matching::score(query, &app.name, true)?, app)))
         .collect();
     matched.sort_by(|(a, left), (b, right)| a.cmp(b).then_with(|| left.name.cmp(&right.name)));
-    items.extend(matched.into_iter().take(MAX_APPS).map(|(_, app)| Item {
-        kind: Kind::App,
-        title: app.name.clone(),
-        subtitle: "Application".into(),
-        target: app.path.to_string_lossy().into_owned(),
-    }));
+    let most = if scope == Scope::Apps {
+        MAX_RESULTS
+    } else {
+        MAX_APPS
+    };
+    items.extend(matched.into_iter().take(most).map(|(_, app)| app_item(app)));
 
     let mut matched: Vec<(Rank, &str, &PathBuf)> = files
         .iter()
+        .filter(|_| scope != Scope::Apps)
         .filter_map(|path| {
             let name = path.file_name()?.to_str()?;
             Some((matching::score(query, name, false)?, name, path))
@@ -154,6 +187,15 @@ pub fn results(query: &str, apps: &[App], files: &[PathBuf]) -> Vec<Item> {
             .map(|(_, name, path)| file_item(name, path)),
     );
     items
+}
+
+fn app_item(app: &App) -> Item {
+    Item {
+        kind: Kind::App,
+        title: app.name.clone(),
+        subtitle: "Application".into(),
+        target: app.path.to_string_lossy().into_owned(),
+    }
 }
 
 fn file_item(name: &str, path: &Path) -> Item {
@@ -209,6 +251,25 @@ mod tests {
         let found = results("envio nunez", &apps, &files);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].subtitle, "/Users/me");
+    }
+
+    #[test]
+    fn scopes_limit_the_results() {
+        let apps = [app("Notes")];
+        let files = [PathBuf::from("/Users/me/notes.txt")];
+        let kinds = |query| {
+            results(query, &apps, &files)
+                .iter()
+                .map(|item| item.kind)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kinds("@a notes"), [Kind::App]);
+        assert_eq!(kinds("@doc notes"), [Kind::File]);
+        assert_eq!(kinds("@a"), [Kind::App]);
+        assert_eq!(kinds("@d"), [Kind::File]);
+        assert_eq!(search_term("@d report"), Some("report".into()));
+        assert_eq!(search_term("@a report"), None);
+        assert_eq!(scoped("@domain x"), (Scope::All, "@domain x"));
     }
 
     #[test]

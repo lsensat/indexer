@@ -3,7 +3,7 @@
 use super::{Controller, rect};
 use crate::{
     hints::Rect,
-    launcher::{Item, Kind, MAX_RESULTS},
+    launcher::{Item, Kind, MAX_RESULTS, TIPS},
 };
 use objc2::{
     MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, rc::Retained,
@@ -22,6 +22,7 @@ const WIDTH: f64 = 640.0;
 const HEADER: f64 = 60.0;
 const ROW: f64 = 46.0;
 const PADDING: f64 = 8.0;
+const FOOTER: f64 = 28.0;
 
 define_class!(
     // A panel without a title bar button set only takes typing if it says so.
@@ -118,12 +119,13 @@ impl LauncherWindow {
         if let Some(screen) = NSScreen::mainScreen(mtm) {
             let visible = screen.visibleFrame();
             let top = visible.origin.y + visible.size.height * 0.80;
+            let height = self.panel.frame().size.height;
             self.panel.setFrame_display(
                 rect(Rect::new(
                     visible.origin.x + (visible.size.width - WIDTH) / 2.0,
-                    top - HEADER,
+                    top - height,
                     WIDTH,
-                    HEADER,
+                    height,
                 )),
                 true,
             );
@@ -170,12 +172,24 @@ impl LauncherWindow {
             row.removeFromSuperview();
         }
         let count = items.len().min(MAX_RESULTS);
-        let height = if count == 0 {
-            HEADER
+        let footer = if self.query().trim().is_empty() {
+            FOOTER
         } else {
-            HEADER + count as f64 * ROW + PADDING
+            0.0
+        };
+        let height = if count == 0 {
+            HEADER + footer
+        } else {
+            HEADER + count as f64 * ROW + PADDING + footer
         };
         self.layout(height);
+        if footer > 0.0 {
+            let frame = Rect::new(20.0, 7.0, WIDTH - 40.0, 16.0);
+            let tips = label(mtm, TIPS, frame, 11.0);
+            tips.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            self.background.addSubview(&tips);
+            self.rows.push(tips.into_super().into_super());
+        }
         for (index, item) in items.iter().take(count).enumerate() {
             let y = height - HEADER - (index as f64 + 1.0) * ROW;
             let icon = icons.get(index).and_then(Option::as_deref);

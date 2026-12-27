@@ -9,6 +9,9 @@ A native Rust app, built on `objc2` and AppKit, that runs from the menu bar:
 - **Settings**: shortcuts, key layout, hint colors, size and dimming, theme, recent
   files, app shortcuts, and profile import and export.
 
+Type `@a` to search only applications or `@d` only documents. **Settings → Information**
+counts what is searchable.
+
 Not yet ported from Windows: email, Slack and Teams search, their accounts, search
 from within hints, app switching shortcuts, double-click hints and storage details.
 Logic shared with Windows lives in `../core`.

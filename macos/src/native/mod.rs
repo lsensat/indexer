@@ -1,6 +1,7 @@
 //! The macOS app: state, commands and the object that receives AppKit callbacks.
 
 mod ax;
+mod counts;
 mod hotkeys;
 mod input;
 mod launcher_window;
@@ -548,10 +549,9 @@ fn information(app: &App) -> String {
         format!("Taken by another app: {}", app.hotkeys.refused.join(", "))
     };
     format!(
-        "Indexer for macOS {}\n\nAccessibility permission: {accessibility}\n\n\
-         Global shortcuts: {shortcuts}\n\n\
-         Settings file: ~/Library/Application Support/Indexer/keyboard.conf\n\n\
-         Not yet available on macOS: email, Slack and Teams search.",
+        "Indexer for macOS {}\nAccessibility permission: {accessibility}\n\
+         Global shortcuts: {shortcuts}\n\
+         Settings file: ~/Library/Application Support/Indexer/keyboard.conf",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -576,7 +576,13 @@ fn open_settings(controller: &Controller) {
         &config,
         &information,
     ));
+    settings.show_indexed("Counting what is searchable…");
     SETTINGS.set(Some(settings.clone()));
+    counts::start(|report| {
+        if let Some(settings) = current_settings() {
+            settings.show_indexed(&report);
+        }
+    });
     let updated = settings.run(mtm);
     SETTINGS.set(None);
     MODAL_OPEN.set(false);
