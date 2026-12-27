@@ -91,7 +91,9 @@ impl LauncherWindow {
         panel.setContentView(Some(&background));
 
         let field = NSTextField::textFieldWithString(&NSString::from_str(""), mtm);
-        field.setPlaceholderString(Some(&NSString::from_str("Search apps, files or calculate")));
+        field.setPlaceholderString(Some(&NSString::from_str(
+            "Search apps, files, @m mail or calculate",
+        )));
         field.setFont(Some(&NSFont::systemFontOfSize(22.0)));
         field.setBordered(false);
         field.setBezeled(false);
@@ -206,6 +208,10 @@ pub fn icon_for(item: &Item) -> Option<Retained<NSImage>> {
     match item.kind {
         Kind::Answer => NSImage::imageWithSystemSymbolName_accessibilityDescription(
             &NSString::from_str("equal.circle"),
+            None,
+        ),
+        Kind::Mail => NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str("envelope"),
             None,
         ),
         Kind::App | Kind::File => {

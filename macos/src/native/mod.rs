@@ -3,8 +3,11 @@
 mod ax;
 mod counts;
 mod hotkeys;
+mod https;
 mod input;
 mod launcher_window;
+mod library;
+mod mail;
 mod notice;
 mod overlay;
 mod settings;
@@ -81,6 +84,9 @@ struct Launcher {
     spotlight: spotlight::Spotlight,
     apps: Vec<launcher::App>,
     files: Vec<PathBuf>,
+    library: library::Library,
+    cloud: Vec<PathBuf>,
+    messages: Vec<Item>,
     items: Vec<Item>,
     selected: usize,
     /// Identifies the query that pending Spotlight results belong to.
@@ -92,6 +98,8 @@ impl Launcher {
         let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
         self.apps = launcher::scan_apps(&launcher::application_roots(&home));
         self.files.clear();
+        self.cloud.clear();
+        self.messages.clear();
         self.items.clear();
         self.generation += 1;
         self.window.open(mtm);
@@ -109,7 +117,9 @@ impl Launcher {
         let query = self.window.query();
         if query.trim().is_empty() {
             self.files.clear();
+            self.cloud.clear();
         }
+        self.library.search(self.generation, &query);
         self.spotlight.search(self.generation, &query, recent_days);
         self.refresh(mtm);
     }
@@ -117,7 +127,14 @@ impl Launcher {
     /// Ranks what is known now. Files from the previous query stay until new ones arrive,
     /// and the ones that no longer match are dropped by the ranking.
     fn refresh(&mut self, mtm: MainThreadMarker) {
-        self.items = launcher::results(&self.window.query(), &self.apps, &self.files);
+        let mut files = self.files.clone();
+        files.extend(
+            self.cloud
+                .iter()
+                .filter(|path| !self.files.contains(path))
+                .cloned(),
+        );
+        self.items = launcher::results(&self.window.query(), &self.apps, &files, &self.messages);
         self.selected = self.selected.min(self.items.len().saturating_sub(1));
         self.draw(mtm);
     }
@@ -139,7 +156,15 @@ impl Launcher {
         let Some(item) = self.items.get(index).cloned() else {
             return;
         };
+        // Notes such as "not connected" have nothing to open.
+        if item.kind == Kind::Mail && item.target.is_empty() {
+            return;
+        }
         self.close();
+        if item.kind == Kind::Mail {
+            open_target(&item.target);
+            return;
+        }
         if item.kind == Kind::Answer {
             if !item.target.is_empty() {
                 let pasteboard = NSPasteboard::generalPasteboard();
@@ -171,6 +196,7 @@ struct App {
     notice: Option<notice::Notice>,
     notices: u64,
     needs_permission: bool,
+    mail: mail::Mail,
 }
 
 impl App {
@@ -259,6 +285,9 @@ impl App {
 
     /// Puts the current settings into effect.
     fn apply(&mut self) {
+        self.launcher
+            .library
+            .set_folders(&self.config.cloud_folders);
         apply_theme(self.mtm, self.config.theme);
         input::configure(self.config.clone());
         self.hotkeys = hotkeys::HotKeys::register(&self.config);
@@ -418,12 +447,34 @@ define_class!(
 
         #[unsafe(method(saveSettings:))]
         fn save_settings(&self, _sender: Option<&AnyObject>) {
-            NSApplication::sharedApplication(self.mtm()).stopModalWithCode(settings::SAVE_RESPONSE);
+            save_settings();
         }
 
         #[unsafe(method(cancelSettings:))]
         fn cancel_settings(&self, _sender: Option<&AnyObject>) {
-            NSApplication::sharedApplication(self.mtm()).stopModalWithCode(settings::CANCEL_RESPONSE);
+            if let Some(settings) = current_settings() {
+                settings.close();
+            }
+        }
+
+        #[unsafe(method(connectGmail:))]
+        fn connect_gmail(&self, _sender: Option<&AnyObject>) {
+            let Some(settings) = current_settings() else {
+                return;
+            };
+            if let Some(file) = settings.choose_client_file(self.mtm()) {
+                with_app(|app| app.mail.connect(file));
+            }
+        }
+
+        #[unsafe(method(disconnectGmail:))]
+        fn disconnect_gmail(&self, _sender: Option<&AnyObject>) {
+            with_app(|app| app.mail.disconnect());
+        }
+
+        #[unsafe(method(syncGmail:))]
+        fn sync_gmail(&self, _sender: Option<&AnyObject>) {
+            with_app(|app| app.mail.sync_now());
         }
 
         #[unsafe(method(useLayout:))]
@@ -557,25 +608,34 @@ fn information(app: &App) -> String {
 }
 
 fn open_settings(controller: &Controller) {
-    if MODAL_OPEN.replace(true) {
+    if let Some(open) = current_settings()
+        && open.is_open()
+    {
+        ui::activate(controller.mtm());
+        open.present();
         return;
     }
     let mtm = controller.mtm();
     let state = with_app(|app| {
         app.dismiss();
         app.launcher.close();
-        let information = information(app);
-        // Release the keys so they can be typed into the shortcut fields.
-        app.hotkeys = hotkeys::HotKeys::default();
-        (app.config.clone(), information)
+        (
+            app.config.clone(),
+            information(app),
+            app.launcher.library.summary(),
+        )
     });
-    let (config, information) = state.unwrap_or_default();
+    let Some((config, information, cloud)) = state else {
+        return;
+    };
     let settings = Rc::new(settings::Settings::new(
         mtm,
         controller,
         &config,
         &information,
     ));
+    settings.show_gmail(&mail::status());
+    settings.show_cloud(&cloud);
     settings.show_indexed("Counting what is searchable…");
     SETTINGS.set(Some(settings.clone()));
     counts::start(|report| {
@@ -583,17 +643,43 @@ fn open_settings(controller: &Controller) {
             settings.show_indexed(&report);
         }
     });
-    let updated = settings.run(mtm);
-    SETTINGS.set(None);
-    MODAL_OPEN.set(false);
+    ui::activate(mtm);
+    settings.present();
+}
+
+fn save_settings() {
+    let Some(settings) = current_settings() else {
+        return;
+    };
+    let Some(config) = settings.save() else {
+        return;
+    };
+    settings.close();
     with_app(|app| {
-        let saved = updated.is_some();
-        if let Some(updated) = updated {
-            app.config = updated;
-        }
+        let gmail = app.config.gmail != config.gmail;
+        app.config = config;
         app.apply();
-        if saved && app.hotkeys.refused.is_empty() {
+        if gmail {
+            app.mail.set_enabled(app.config.gmail);
+        }
+        if app.hotkeys.refused.is_empty() {
             app.say("Settings saved.");
+        }
+    });
+}
+
+fn gmail_status(status: String) {
+    if let Some(settings) = current_settings() {
+        settings.show_gmail(&status);
+    }
+}
+
+fn library_found(found: library::Found) {
+    with_app(|app| {
+        if app.launcher.generation == found.generation && app.launcher.window.is_open() {
+            app.launcher.cloud = found.cloud;
+            app.launcher.messages = found.mail;
+            app.launcher.refresh(app.mtm);
         }
     });
 }
@@ -698,6 +784,7 @@ pub fn run() {
         notice: None,
         notices: 0,
         needs_permission: false,
+        mail: mail::Mail::start(config.gmail, gmail_status),
         mtm,
         status: ui::Status::new(mtm, &controller),
         config,
@@ -708,6 +795,9 @@ pub fn run() {
             spotlight: spotlight::Spotlight::start(files_found),
             apps: Vec::new(),
             files: Vec::new(),
+            library: library::Library::start(library_found),
+            cloud: Vec::new(),
+            messages: Vec::new(),
             items: Vec::new(),
             selected: 0,
             generation: 0,

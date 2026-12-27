@@ -15,6 +15,7 @@ pub enum Kind {
     Answer,
     App,
     File,
+    Mail,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,7 +76,7 @@ pub fn scan_apps(roots: &[PathBuf]) -> Vec<App> {
 }
 
 /// Shown under the empty search field.
-pub const TIPS: &str = "@a apps  ·  @d documents  ·  = calculate  ·  ↑↓ move  ·  \
+pub const TIPS: &str = "@m mail  ·  @a apps  ·  @d documents  ·  = calculate  ·  ↑↓ move  ·  \
                         ⏎ open  ·  ⌥⏎ show in Finder  ·  esc close";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +84,7 @@ pub enum Scope {
     All,
     Apps,
     Files,
+    Mail,
 }
 
 /// Splits a leading `@a`, `@app`, `@d` or `@doc` from the words to search for.
@@ -92,6 +94,7 @@ pub fn scoped(query: &str) -> (Scope, &str) {
     match first.to_ascii_lowercase().as_str() {
         "@a" | "@app" => (Scope::Apps, rest.trim()),
         "@d" | "@doc" => (Scope::Files, rest.trim()),
+        "@m" | "@mail" => (Scope::Mail, rest.trim()),
         _ => (Scope::All, query),
     }
 }
@@ -99,7 +102,7 @@ pub fn scoped(query: &str) -> (Scope, &str) {
 /// The word to hand to Spotlight; the full query then ranks what it returns.
 pub fn search_term(query: &str) -> Option<String> {
     let (scope, query) = scoped(query);
-    if scope == Scope::Apps {
+    if matches!(scope, Scope::Apps | Scope::Mail) {
         return None;
     }
     query
@@ -125,8 +128,12 @@ pub fn is_user_file(path: &Path, home: &Path) -> bool {
         })
 }
 
-pub fn results(query: &str, apps: &[App], files: &[PathBuf]) -> Vec<Item> {
+/// `mail` holds the messages already found for the words of an `@m` query.
+pub fn results(query: &str, apps: &[App], files: &[PathBuf], mail: &[Item]) -> Vec<Item> {
     let (scope, query) = scoped(query);
+    if scope == Scope::Mail {
+        return mail.iter().take(MAX_RESULTS).cloned().collect();
+    }
     if query.is_empty() {
         if scope == Scope::Apps {
             return apps.iter().take(MAX_RESULTS).map(app_item).collect();
@@ -227,17 +234,17 @@ mod tests {
         let files: Vec<_> = (0..9)
             .map(|n| PathBuf::from(format!("/Users/me/note-{n}.txt")))
             .collect();
-        let items = results("note", &apps, &files);
+        let items = results("note", &apps, &files, &[]);
         assert_eq!(items.len(), MAX_RESULTS);
         let kinds: Vec<_> = items.iter().map(|item| item.kind).collect();
         assert_eq!(
             kinds,
             [[Kind::App; 5].as_slice(), &[Kind::File; 3]].concat()
         );
-        let recent = results("  ", &apps, &files);
+        let recent = results("  ", &apps, &files, &[]);
         assert_eq!(recent.len(), MAX_RESULTS);
         assert!(recent.iter().all(|item| item.kind == Kind::File));
-        assert!(results("", &apps, &[]).is_empty());
+        assert!(results("", &apps, &[], &[]).is_empty());
     }
 
     #[test]
@@ -247,8 +254,8 @@ mod tests {
             PathBuf::from("/Users/me/Envío Núñez.pdf"),
             PathBuf::from("/Users/me/other.pdf"),
         ];
-        assert_eq!(results("musica", &apps, &files)[0].title, "Música");
-        let found = results("envio nunez", &apps, &files);
+        assert_eq!(results("musica", &apps, &files, &[])[0].title, "Música");
+        let found = results("envio nunez", &apps, &files, &[]);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].subtitle, "/Users/me");
     }
@@ -258,7 +265,7 @@ mod tests {
         let apps = [app("Notes")];
         let files = [PathBuf::from("/Users/me/notes.txt")];
         let kinds = |query| {
-            results(query, &apps, &files)
+            results(query, &apps, &files, &[])
                 .iter()
                 .map(|item| item.kind)
                 .collect::<Vec<_>>()
@@ -270,11 +277,24 @@ mod tests {
         assert_eq!(search_term("@d report"), Some("report".into()));
         assert_eq!(search_term("@a report"), None);
         assert_eq!(scoped("@domain x"), (Scope::All, "@domain x"));
+        let mail = [Item {
+            kind: Kind::Mail,
+            title: "Invoice".into(),
+            subtitle: String::new(),
+            target: String::new(),
+        }];
+        assert_eq!(results("@m notes", &apps, &files, &mail), mail);
+        assert!(
+            results("notes", &apps, &files, &mail)
+                .iter()
+                .all(|item| item.kind != Kind::Mail)
+        );
+        assert_eq!(search_term("@m report"), None);
     }
 
     #[test]
     fn sums_are_answered_before_anything_else() {
-        let items = results("2+3*4", &[], &[]);
+        let items = results("2+3*4", &[], &[], &[]);
         assert_eq!(
             (items[0].kind, items[0].target.as_str()),
             (Kind::Answer, "14")

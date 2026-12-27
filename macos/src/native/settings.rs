@@ -1,26 +1,24 @@
 //! The settings window: one tab per page of the Windows settings that applies here.
 
-use super::{Controller, rect, ui, window};
+use super::{Controller, rect, window};
 use crate::{
     config::{self, APP_SLOTS, Config, LAYOUTS, Theme},
+    folders,
     hints::Rect,
 };
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, runtime::Sel, sel};
 use objc2_app_kit::{
-    NSApplication, NSBezelStyle, NSButton, NSColor, NSFloatingWindowLevel, NSFont, NSModalResponse,
+    NSBezelStyle, NSButton, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSFont,
     NSModalResponseOK, NSOpenPanel, NSPanel, NSPopUpButton, NSSavePanel, NSTabView, NSTabViewItem,
     NSTextField, NSView, NSWindowStyleMask,
 };
 use objc2_foundation::NSString;
 use std::path::PathBuf;
 
-pub const SAVE_RESPONSE: NSModalResponse = 1000;
-pub const CANCEL_RESPONSE: NSModalResponse = 1001;
-
-const WIDTH: f64 = 640.0;
+const WIDTH: f64 = 760.0;
 const HEIGHT: f64 = 500.0;
 /// The area of a tab, inside the window.
-const PAGE_WIDTH: f64 = 600.0;
+const PAGE_WIDTH: f64 = 720.0;
 const PAGE_HEIGHT: f64 = 390.0;
 const APPEARANCE: [(&str, &str); 4] = [
     ("hint_background", "Hint background"),
@@ -42,6 +40,10 @@ pub struct Settings {
     apps: Vec<Retained<NSTextField>>,
     status: Retained<NSTextField>,
     indexed: Retained<NSTextField>,
+    gmail: Retained<NSButton>,
+    gmail_status: Retained<NSTextField>,
+    cloud: Vec<(String, Retained<NSButton>)>,
+    cloud_status: Retained<NSTextField>,
 }
 
 fn text(field: &NSTextField) -> String {
@@ -104,6 +106,36 @@ fn button(
     button
 }
 
+fn checkbox(mtm: MainThreadMarker, page: &NSView, title: &str, y: f64) -> Retained<NSButton> {
+    let button = unsafe {
+        NSButton::checkboxWithTitle_target_action(&NSString::from_str(title), None, None, mtm)
+    };
+    button.setFrame(rect(Rect::new(20.0, y, PAGE_WIDTH - 40.0, 22.0)));
+    page.addSubview(&button);
+    button
+}
+
+fn checked(button: &NSButton) -> bool {
+    button.state() == NSControlStateValueOn
+}
+
+fn set_checked(button: &NSButton, value: bool) {
+    button.setState(if value {
+        NSControlStateValueOn
+    } else {
+        NSControlStateValueOff
+    });
+}
+
+/// Wrapping text that changes while the window is open.
+fn live_text(mtm: MainThreadMarker, page: &NSView, frame: Rect) -> Retained<NSTextField> {
+    let label = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
+    label.setFrame(rect(frame));
+    label.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+    page.addSubview(&label);
+    label
+}
+
 fn page(mtm: MainThreadMarker, tabs: &NSTabView, title: &str) -> Retained<NSView> {
     let view = NSView::initWithFrame(
         NSView::alloc(mtm),
@@ -129,9 +161,9 @@ impl Settings {
             NSWindowStyleMask::Titled,
         );
         panel.setTitle(&NSString::from_str("Indexer Settings"));
-        // Panels hide while their app is inactive, which a menu bar app often is.
+        // Panels hide while their app is inactive, which a menu bar app often is. It
+        // stays at the normal level so that the sign-in browser can cover it.
         panel.setHidesOnDeactivate(false);
-        panel.setLevel(NSFloatingWindowLevel);
         let content = panel.contentView().expect("a window has a content view");
         let tabs = NSTabView::initWithFrame(
             NSTabView::alloc(mtm),
@@ -226,6 +258,73 @@ impl Settings {
             18.0,
         );
 
+        let folders_page = page(mtm, &tabs, "Cloud folders");
+        note(
+            mtm,
+            &folders_page,
+            "Indexer reads the file and folder names of the ticked folders, so they can be \
+             searched even when they are not downloaded. Save to apply.",
+            340.0,
+            34.0,
+        );
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        let mut roots = folders::cloud_roots(&home);
+        // A chosen folder stays listed while its service is not running.
+        for chosen in &config.cloud_folders {
+            let chosen = PathBuf::from(chosen);
+            if !roots.contains(&chosen) {
+                roots.push(chosen);
+            }
+        }
+        let cloud: Vec<_> = roots
+            .iter()
+            .take(7)
+            .enumerate()
+            .map(|(index, root)| {
+                let y = 306.0 - 28.0 * index as f64;
+                let button = checkbox(mtm, &folders_page, &folders::label(root), y);
+                (root.to_string_lossy().into_owned(), button)
+            })
+            .collect();
+        if cloud.is_empty() {
+            note(
+                mtm,
+                &folders_page,
+                "No synced folders were found. Install Google Drive, OneDrive or Dropbox, or \
+                 turn on iCloud Drive.",
+                290.0,
+                34.0,
+            );
+        }
+        let cloud_status = live_text(
+            mtm,
+            &folders_page,
+            Rect::new(20.0, 12.0, PAGE_WIDTH - 40.0, 100.0),
+        );
+
+        let email = page(mtm, &tabs, "Email");
+        let gmail = checkbox(mtm, &email, "Index Gmail messages", 350.0);
+        let gmail_status = live_text(mtm, &email, Rect::new(20.0, 270.0, PAGE_WIDTH - 40.0, 70.0));
+        for (title, action, x, width) in [
+            ("Sign in with Google…", sel!(connectGmail:), 16.0, 180.0),
+            ("Sync now", sel!(syncGmail:), 200.0, 110.0),
+            ("Disconnect", sel!(disconnectGmail:), 314.0, 110.0),
+        ] {
+            let frame = Rect::new(x, 228.0, width, 30.0);
+            button(mtm, &email, controller, title, action, frame);
+        }
+        note(
+            mtm,
+            &email,
+            "Sign in asks for the OAuth client JSON of a Google \"Desktop app\", the same \
+             file the Windows app uses, then opens your browser. Access is read-only and the \
+             sign-in is kept in your Keychain. Search with @m.\n\nSaving with indexing off \
+             deletes the local mail index.\n\nMicrosoft mail, Slack and Teams are not \
+             built for macOS yet.",
+            60.0,
+            140.0,
+        );
+
         let profiles = page(mtm, &tabs, "Profiles");
         note(
             mtm,
@@ -277,9 +376,21 @@ impl Settings {
             apps,
             status,
             indexed,
+            gmail,
+            gmail_status,
+            cloud,
+            cloud_status,
         };
         settings.fill(config);
         settings
+    }
+
+    pub fn show_gmail(&self, status: &str) {
+        set_text(&self.gmail_status, status);
+    }
+
+    pub fn show_cloud(&self, summary: &[String]) {
+        set_text(&self.cloud_status, &summary.join("\n"));
     }
 
     pub fn show_indexed(&self, report: &str) {
@@ -303,6 +414,10 @@ impl Settings {
             set_text(field, &value);
         }
         set_text(&self.recent_days, &config.recent_days.to_string());
+        set_checked(&self.gmail, config.gmail);
+        for (folder, button) in &self.cloud {
+            set_checked(button, config.cloud_folders.contains(folder));
+        }
         for (field, value) in self.apps.iter().zip(&config.apps) {
             set_text(field, value);
         }
@@ -321,13 +436,19 @@ impl Settings {
             config.set(name, &text(field))?;
         }
         config.set("recent_days", &text(&self.recent_days))?;
+        config.gmail = checked(&self.gmail);
+        for (folder, button) in &self.cloud {
+            if checked(button) {
+                config.set("cloud", folder)?;
+            }
+        }
         for (slot, field) in self.apps.iter().enumerate() {
             config.set(&format!("app_{}", config::slot_key(slot)), &text(field))?;
         }
         Ok(config)
     }
 
-    fn say(&self, message: &str) {
+    pub fn say(&self, message: &str) {
         set_text(&self.status, message);
     }
 
@@ -404,28 +525,30 @@ impl Settings {
         self.window.makeFirstResponder(Some(&self.activation));
     }
 
-    /// Runs the window until it is cancelled or a valid configuration is saved.
-    pub fn run(&self, mtm: MainThreadMarker) -> Option<Config> {
-        ui::activate(mtm);
-        let app = NSApplication::sharedApplication(mtm);
-        self.present();
-        loop {
-            if app.runModalForWindow(&self.window) != SAVE_RESPONSE {
-                self.window.orderOut(None);
-                return None;
-            }
-            // Commit the active field editor before reading the form.
-            self.window.makeFirstResponder(None);
-            match self
-                .read()
-                .and_then(|config| config::save(&config).map(|()| config))
-            {
-                Ok(config) => {
-                    self.window.orderOut(None);
-                    return Some(config);
-                }
-                Err(error) => self.say(&error),
-            }
+    pub fn is_open(&self) -> bool {
+        self.window.isVisible()
+    }
+
+    pub fn close(&self) {
+        self.window.orderOut(None);
+    }
+
+    /// Writes the form to disk, or says what is wrong with it.
+    pub fn save(&self) -> Option<Config> {
+        // Commit the active field editor before reading the form.
+        self.window.makeFirstResponder(None);
+        let saved = self
+            .read()
+            .and_then(|config| config::save(&config).map(|()| config));
+        saved.map_err(|error| self.say(&error)).ok()
+    }
+
+    pub fn choose_client_file(&self, mtm: MainThreadMarker) -> Option<PathBuf> {
+        let chooser = NSOpenPanel::openPanel(mtm);
+        if chooser.runModal() != NSModalResponseOK {
+            return None;
         }
+        let path = chooser.URL().and_then(|url| url.path())?;
+        Some(PathBuf::from(path.to_string()))
     }
 }

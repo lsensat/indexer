@@ -1,6 +1,6 @@
 [package]
 name = "indexer-macos"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "Keyboard hints and launcher for macOS"
 publish = false
@@ -17,3 +17,9 @@ objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
 objc2-foundation = "0.3"
 libc = "0.2"
+security-framework = "3"
+serde_json = "1.0"
+sha2 = "0.10"
+# The system TLS library, so no C compiler is needed and the Mac's trust store is used.
+native-tls = "0.2"
+ureq = { version = "2", default-features = false, features = ["native-tls"] }

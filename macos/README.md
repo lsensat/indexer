@@ -12,9 +12,20 @@ A native Rust app, built on `objc2` and AppKit, that runs from the menu bar:
 Type `@a` to search only applications or `@d` only documents. **Settings → Information**
 counts what is searchable.
 
-Not yet ported from Windows: email, Slack and Teams search, their accounts, search
-from within hints, app switching shortcuts, double-click hints and storage details.
-Logic shared with Windows lives in `../core`.
+- **Cloud folders:** Indexer reads the names in the folders you tick (Google Drive,
+  OneDrive, Dropbox, iCloud Drive), including files that are not downloaded.
+- **Gmail:** read-only sign-in kept in the Keychain, a local index, and `@m` search.
+
+## Gmail
+
+Open **Settings → Email → Sign in with Google…** and choose the OAuth client JSON of a
+Google Cloud **Desktop app** with the Gmail API enabled. The index is
+`~/Library/Application Support/Indexer/gmail.db` and is not encrypted. After replacing
+the app, macOS may ask to let it use its Keychain item again.
+
+Not yet ported from Windows: Microsoft and Outlook mail, Slack and Teams search, mail
+filters and preview, search from within hints, app switching shortcuts, double-click
+hints and storage details. Logic shared with Windows lives in `../core`.
 
 ## Build and install
 

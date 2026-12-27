@@ -137,6 +137,10 @@ pub struct Config {
     pub dim_percent: u8,
     /// Days of recently used files the empty launcher lists; 0 hides them.
     pub recent_days: u16,
+    /// Whether a connected Gmail account is indexed.
+    pub gmail: bool,
+    /// The cloud folders whose file names are indexed.
+    pub cloud_folders: Vec<String>,
     /// An application path or web address per number key, or empty.
     pub apps: [String; APP_SLOTS],
 }
@@ -163,6 +167,8 @@ impl Default for Config {
             hint_size: 12,
             dim_percent: 0,
             recent_days: 7,
+            gmail: true,
+            cloud_folders: Vec::new(),
             apps: Default::default(),
         }
     }
@@ -229,6 +235,20 @@ impl Config {
             "hint_text" => self.hint_text = color("Hint text color")?,
             "hint_size" => self.hint_size = number(12, 22, "Hint size")? as u8,
             "dim_percent" => self.dim_percent = number(0, 90, "Overlay dimming")? as u8,
+            "gmail" => {
+                self.gmail = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("Gmail must be on or off.".into()),
+                };
+            }
+            // One line per folder.
+            "cloud" => {
+                if !value.starts_with('/') || value.chars().any(char::is_control) {
+                    return Err("A cloud folder must be a full path.".into());
+                }
+                self.cloud_folders.push(value.to_owned());
+            }
             "recent_days" => self.recent_days = number(0, 365, "Recent file lookback")?,
             _ => {
                 let slot = field
@@ -296,6 +316,14 @@ impl Config {
             self.dim_percent,
             self.recent_days,
         );
+        text.push_str(if self.gmail {
+            "gmail=on\n"
+        } else {
+            "gmail=off\n"
+        });
+        for folder in &self.cloud_folders {
+            text.push_str(&format!("cloud={folder}\n"));
+        }
         for (slot, app) in self.apps.iter().enumerate() {
             if !app.is_empty() {
                 text.push_str(&format!("app_{}={app}\n", slot_key(slot)));
@@ -327,9 +355,14 @@ fn valid_app(value: &str) -> bool {
     is_web_address(value) || (value.starts_with('/') && !value.chars().any(char::is_control))
 }
 
-fn settings_path() -> Result<PathBuf, String> {
+/// Where settings and indexes live.
+pub fn data_directory() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME").ok_or("macOS did not provide a home folder.")?;
-    Ok(PathBuf::from(home).join("Library/Application Support/Indexer/keyboard.conf"))
+    Ok(PathBuf::from(home).join("Library/Application Support/Indexer"))
+}
+
+fn settings_path() -> Result<PathBuf, String> {
+    Ok(data_directory()?.join("keyboard.conf"))
 }
 
 pub fn load() -> Result<Config, String> {
@@ -406,6 +439,8 @@ mod tests {
             ("dim_percent", "40"),
             ("recent_days", "0"),
             ("app_1", "/Applications/Safari.app"),
+            ("gmail", "off"),
+            ("cloud", "/Users/me/Library/CloudStorage/GoogleDrive-a@b.io"),
             ("app_0", "https://example.com/a?b=c"),
         ] {
             config.set(field, value).unwrap();

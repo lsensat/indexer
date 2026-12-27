@@ -21,7 +21,7 @@ pub fn save(mtm: MainThreadMarker, controller: &Controller, folder: &Path) -> Re
         return Err("No applications were found.".into());
     }
     println!("{} applications found", apps.len());
-    let items = launcher::results("sa", &apps, &[home.join("Documents/Sales report.pdf")]);
+    let items = launcher::results("sa", &apps, &[home.join("Documents/Sales report.pdf")], &[]);
     let icons: Vec<_> = items.iter().map(launcher_window::icon_for).collect();
     let mut window = launcher_window::LauncherWindow::new(mtm, controller);
     window.open(mtm);
@@ -58,6 +58,12 @@ pub fn save(mtm: MainThreadMarker, controller: &Controller, folder: &Path) -> Re
         return Err(format!("Could not register {}.", keys.refused.join(", ")));
     }
     println!("global shortcuts registered");
+
+    // The mail index uses the system SQLite; make sure it links and runs.
+    let db = indexer_core::sqlite::Database::connect(Path::new(":memory:"), true)?;
+    db.execute(indexer_core::gmail::SCHEMA)?;
+    indexer_core::gmail::search(&db, "nobody", "envío", 1)?;
+    println!("mail index works");
     Ok(())
 }
 

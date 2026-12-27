@@ -37,25 +37,8 @@ fn report() -> String {
             spotlight_count(&home)
         ),
     ];
-    let cloud = std::fs::read_dir(home.join("Library/CloudStorage"))
-        .into_iter()
-        .flatten()
-        .flatten();
-    let mut folders = 0;
-    for folder in cloud.filter(|entry| entry.path().is_dir()) {
-        folders += 1;
-        lines.push(format!(
-            "Cloud folder {}: {}",
-            folder.file_name().to_string_lossy(),
-            spotlight_count(&folder.path())
-        ));
-    }
-    if folders == 0 {
-        lines.push("Cloud folders: none found".into());
-    }
     lines.push(String::new());
-    lines.push("Not available on macOS yet".into());
-    lines.push("Gmail · Microsoft and Outlook mail · Slack · Teams".into());
+    lines.push("Cloud folders and mail have their own tabs.".into());
     lines.join("\n")
 }
 

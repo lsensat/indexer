@@ -1,6 +1,7 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 mod config;
+mod folders;
 mod hints;
 mod launcher;
 #[cfg(target_os = "macos")]
