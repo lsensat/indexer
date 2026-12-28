@@ -14,7 +14,8 @@ counts what is searchable.
 
 - **Cloud folders:** Indexer reads the names in the folders you tick (Google Drive,
   OneDrive, Dropbox, iCloud Drive), including files that are not downloaded.
-- **Gmail:** read-only sign-in kept in the Keychain, a local index, and `@m` search.
+- **Gmail and Microsoft mail:** read-only sign-ins kept in the Keychain, local indexes,
+  and `@m` search across both.
 
 ## Gmail
 
@@ -23,10 +24,18 @@ Google Cloud **Desktop app** with the Gmail API enabled. The index is
 `~/Library/Application Support/Indexer/gmail.db` and is not encrypted. After replacing
 the app, macOS may ask to let it use its Keychain item again.
 
-**Open results in** lists the installed mail apps. Apple Mail opens the exact message;
-with any other choice, results open in Gmail on the web.
+## Microsoft mail
 
-Not yet ported from Windows: Microsoft and Outlook mail, Slack and Teams search, mail
+Register an app in [Microsoft Entra](https://entra.microsoft.com/) with the
+**Mobile and desktop applications** redirect URI `http://localhost/oauth` and the
+delegated permissions **Mail.Read** and **User.Read**. No client secret is needed; your
+organization may require an administrator's consent. Enter its Application (client) ID
+under **Settings → Email** and choose **Sign in with Microsoft…**.
+
+**Open results in** lists the installed mail apps. Apple Mail opens the exact message;
+with any other choice, results open in Gmail or Outlook on the web.
+
+Not yet ported from Windows: classic Outlook profile search, Slack and Teams search, mail
 filters and preview, search from within hints, app switching shortcuts, double-click
 hints and storage details. Logic shared with Windows lives in `../core`.
 

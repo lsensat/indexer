@@ -645,19 +645,37 @@ pub struct Hit {
     pub date: String,
     /// The Message-ID header, or empty.
     pub internet_id: String,
+    /// Unix seconds, for ordering results from several accounts.
+    pub received: f64,
+    /// The provider's own web address for the message, or empty.
+    pub link: String,
 }
 
 /// The newest messages containing every word, ignoring case and accents.
 pub fn search(db: &Database, account: &str, words: &str, limit: usize) -> Result<Vec<Hit>> {
+    search_table(db, "gmail_message", "''", account, words, limit)
+}
+
+/// `search` over either mail table. The names are constants, never user input.
+pub(crate) fn search_table(
+    db: &Database,
+    table: &str,
+    link: &str,
+    account: &str,
+    words: &str,
+    limit: usize,
+) -> Result<Vec<Hit>> {
     db.register_fold()?;
     let patterns: Vec<String> = matching::fold(words)
         .split_whitespace()
         .take(8)
         .map(str::to_owned)
         .collect();
-    let mut sql = String::from(
-        "SELECT thread, subject, sender, date(received,'unixepoch','localtime'), \
-         internet_id FROM gmail_message WHERE account=?1",
+    // Microsoft messages open by web link, so they need no thread.
+    let thread = if table == "message" { "id" } else { "thread" };
+    let mut sql = format!(
+        "SELECT {thread}, subject, sender, date(received,'unixepoch','localtime'), \
+         internet_id, received, {link} FROM {table} WHERE account=?1",
     );
     for index in 0..patterns.len() {
         sql.push_str(&format!(
@@ -680,6 +698,8 @@ pub fn search(db: &Database, account: &str, words: &str, limit: usize) -> Result
             sender: decode_header(&query.text(2)),
             date: query.text(3),
             internet_id: query.text(4),
+            received: query.text(5).parse().unwrap_or_default(),
+            link: query.text(6),
         });
     }
     Ok(hits)

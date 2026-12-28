@@ -8,6 +8,7 @@ mod input;
 mod launcher_window;
 mod library;
 mod mail;
+mod microsoft;
 mod notice;
 mod overlay;
 mod settings;
@@ -197,7 +198,8 @@ struct App {
     notice: Option<notice::Notice>,
     notices: u64,
     needs_permission: bool,
-    mail: mail::Mail,
+    gmail: mail::Mail,
+    microsoft: mail::Mail,
 }
 
 impl App {
@@ -470,13 +472,13 @@ define_class!(
 
         #[unsafe(method(syncSource:))]
         fn sync_source(&self, sender: Option<&NSButton>) {
-            let gmail = sender.is_some_and(|button| button.tag() == 1);
-            with_app(|app| {
-                if gmail {
-                    app.mail.sync_now();
-                } else {
-                    app.launcher.library.rescan();
-                }
+            let Some(tag) = sender.map(|button| button.tag()) else {
+                return;
+            };
+            with_app(|app| match tag {
+                1 => app.gmail.sync_now(),
+                2 => app.microsoft.sync_now(),
+                _ => app.launcher.library.rescan(),
             });
         }
 
@@ -486,27 +488,41 @@ define_class!(
                 return;
             };
             if let Some(file) = settings.choose_client_file(self.mtm()) {
-                // Signing in is asking for the mail to be indexed.
-                settings.index_gmail();
-                with_app(|app| {
-                    app.config.gmail = true;
-                    if let Err(error) = config::save(&app.config) {
-                        app.say(&error);
-                    }
-                    app.mail.set_enabled(true);
-                    app.mail.connect(file);
-                });
+                sign_in(mail::Provider::Gmail, file.to_string_lossy().into_owned());
             }
+        }
+
+        #[unsafe(method(connectMicrosoft:))]
+        fn connect_microsoft(&self, _sender: Option<&AnyObject>) {
+            let Some(settings) = current_settings() else {
+                return;
+            };
+            let client = settings.microsoft_client_id();
+            if indexer_core::microsoft::valid_client_id(client.trim()) {
+                sign_in(mail::Provider::Microsoft, client);
+            } else {
+                settings.say("Enter the Application (client) ID from Microsoft Entra.");
+            }
+        }
+
+        #[unsafe(method(disconnectMicrosoft:))]
+        fn disconnect_microsoft(&self, _sender: Option<&AnyObject>) {
+            with_app(|app| app.microsoft.disconnect());
+        }
+
+        #[unsafe(method(syncMicrosoft:))]
+        fn sync_microsoft(&self, _sender: Option<&AnyObject>) {
+            with_app(|app| app.microsoft.sync_now());
         }
 
         #[unsafe(method(disconnectGmail:))]
         fn disconnect_gmail(&self, _sender: Option<&AnyObject>) {
-            with_app(|app| app.mail.disconnect());
+            with_app(|app| app.gmail.disconnect());
         }
 
         #[unsafe(method(syncGmail:))]
         fn sync_gmail(&self, _sender: Option<&AnyObject>) {
-            with_app(|app| app.mail.sync_now());
+            with_app(|app| app.gmail.sync_now());
         }
 
         #[unsafe(method(useLayout:))]
@@ -646,27 +662,30 @@ fn sources(library: &library::Library) -> Vec<settings::SourceInfo> {
         synced,
     };
     let (cloud, scanned) = library.stats();
-    let (messages, mail_bytes, synced) = mail::info();
     let total = config::data_directory().map_or(0, |folder| report::folder_size(&folder));
-    vec![
-        // Cloud folder names are held in memory only.
-        row(
-            cloud.to_string(),
-            0,
-            scanned.map_or_else(|| "Never".into(), report::ago),
-        ),
-        row(
+    // Cloud folder names are held in memory only.
+    let mut rows = vec![row(
+        cloud.to_string(),
+        0,
+        scanned.map_or_else(|| "Never".into(), report::ago),
+    )];
+    let mut mail_bytes = 0;
+    for provider in mail::Provider::ALL {
+        let (messages, bytes, synced) = provider.info();
+        mail_bytes += bytes;
+        rows.push(row(
             messages.map_or_else(|| "—".into(), |count| count.to_string()),
-            mail_bytes,
+            bytes,
             synced.unwrap_or_else(|| "Never".into()),
-        ),
-        row(
-            String::new(),
-            total.saturating_sub(mail_bytes),
-            String::new(),
-        ),
-        row(String::new(), total, String::new()),
-    ]
+        ));
+    }
+    rows.push(row(
+        String::new(),
+        total.saturating_sub(mail_bytes),
+        String::new(),
+    ));
+    rows.push(row(String::new(), total, String::new()));
+    rows
 }
 
 fn refresh_sources() {
@@ -705,7 +724,9 @@ fn open_settings(controller: &Controller) {
         &config,
         &information,
     ));
-    settings.show_gmail(&mail::status());
+    for provider in mail::Provider::ALL {
+        settings.show_mail(provider, &provider.status());
+    }
     settings.show_cloud(&cloud);
     settings.show_indexed("Counting what is searchable…");
     SETTINGS.set(Some(settings.clone()));
@@ -729,10 +750,14 @@ fn save_settings() {
     settings.close();
     with_app(|app| {
         let gmail = app.config.gmail != config.gmail;
+        let microsoft = app.config.microsoft != config.microsoft;
         app.config = config;
         app.apply();
         if gmail {
-            app.mail.set_enabled(app.config.gmail);
+            app.gmail.set_enabled(app.config.gmail);
+        }
+        if microsoft {
+            app.microsoft.set_enabled(app.config.microsoft);
         }
         if app.hotkeys.refused.is_empty() {
             app.say("Settings saved.");
@@ -740,11 +765,33 @@ fn save_settings() {
     });
 }
 
-fn gmail_status(status: String) {
+fn mail_status(provider: mail::Provider, status: String) {
     if let Some(settings) = current_settings() {
-        settings.show_gmail(&status);
+        settings.show_mail(provider, &status);
     }
     refresh_sources();
+}
+
+/// Signing in is asking for the mail to be indexed.
+fn sign_in(provider: mail::Provider, input: String) {
+    if let Some(settings) = current_settings() {
+        settings.index_mail(provider);
+    }
+    with_app(|app| {
+        match provider {
+            mail::Provider::Gmail => app.config.gmail = true,
+            mail::Provider::Microsoft => app.config.microsoft = true,
+        }
+        if let Err(error) = config::save(&app.config) {
+            app.say(&error);
+        }
+        let worker = match provider {
+            mail::Provider::Gmail => &app.gmail,
+            mail::Provider::Microsoft => &app.microsoft,
+        };
+        worker.set_enabled(true);
+        worker.connect(input);
+    });
 }
 
 fn library_found(found: library::Found) {
@@ -857,7 +904,8 @@ pub fn run() {
         notice: None,
         notices: 0,
         needs_permission: false,
-        mail: mail::Mail::start(config.gmail, gmail_status),
+        gmail: mail::Mail::start(mail::Provider::Gmail, config.gmail, mail_status),
+        microsoft: mail::Mail::start(mail::Provider::Microsoft, config.microsoft, mail_status),
         mtm,
         status: ui::Status::new(mtm, &controller),
         config,

@@ -141,6 +141,8 @@ pub struct Config {
     pub mail_app: String,
     /// Whether a connected Gmail account is indexed.
     pub gmail: bool,
+    /// Whether a connected Microsoft account is indexed.
+    pub microsoft: bool,
     /// The cloud folders whose file names are indexed.
     pub cloud_folders: Vec<String>,
     /// An application path or web address per number key, or empty.
@@ -171,6 +173,7 @@ impl Default for Config {
             recent_days: 7,
             mail_app: String::new(),
             gmail: true,
+            microsoft: true,
             cloud_folders: Vec::new(),
             apps: Default::default(),
         }
@@ -253,6 +256,13 @@ impl Config {
                     _ => return Err("Gmail must be on or off.".into()),
                 };
             }
+            "microsoft" => {
+                self.microsoft = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("Microsoft mail must be on or off.".into()),
+                };
+            }
             // One line per folder.
             "cloud" => {
                 if !value.starts_with('/') || value.chars().any(char::is_control) {
@@ -331,6 +341,11 @@ impl Config {
             "gmail=on\n"
         } else {
             "gmail=off\n"
+        });
+        text.push_str(if self.microsoft {
+            "microsoft=on\n"
+        } else {
+            "microsoft=off\n"
         });
         if !self.mail_app.is_empty() {
             text.push_str(&format!("mail_app={}\n", self.mail_app));
@@ -454,6 +469,7 @@ mod tests {
             ("recent_days", "0"),
             ("app_1", "/Applications/Safari.app"),
             ("gmail", "off"),
+            ("microsoft", "off"),
             ("mail_app", "/System/Applications/Mail.app"),
             ("cloud", "/Users/me/Library/CloudStorage/GoogleDrive-a@b.io"),
             ("app_0", "https://example.com/a?b=c"),

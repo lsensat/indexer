@@ -1,11 +1,12 @@
-//! Gmail on macOS: sign-in kept in the Keychain, and a thread that keeps the index
-//! up to date.
+//! Mail on macOS: sign-ins kept in the Keychain, and one thread per provider that
+//! keeps its index up to date. Microsoft specifics are in `microsoft`.
 
-use super::https::Https;
+use super::{https::Https, microsoft};
 use crate::config;
 use dispatch2::DispatchQueue;
 use indexer_core::{
-    gmail::{self, Service},
+    gmail::{self, Hit, Service},
+    microsoft as graph,
     net::{AccessToken, HttpError, form},
     oauth::{GMAIL_SCOPE, base64_url, callback, required},
     sqlite::Database,
@@ -32,73 +33,197 @@ use std::{
 type Result<T> = std::result::Result<T, String>;
 
 const KEYCHAIN_SERVICE: &str = "com.indexer.macos";
-const KEYCHAIN_ACCOUNT: &str = "gmail";
 const INTERVAL: Duration = Duration::from_secs(300);
 
-fn file(name: &str) -> Result<PathBuf> {
+pub fn file(name: &str) -> Result<PathBuf> {
     config::data_directory().map(|folder| folder.join(name))
 }
 
-/// The signed-in address. It is not secret, so searching needs no Keychain access.
-pub fn connected_email() -> Option<String> {
-    let email = std::fs::read_to_string(file("gmail-email.txt").ok()?).ok()?;
-    Some(email.trim().to_owned()).filter(|email| !email.is_empty())
+fn read_line(name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(file(name).ok()?).ok()?;
+    Some(text.trim().to_owned()).filter(|text| !text.is_empty())
 }
 
-pub fn database(write: bool) -> Result<Database> {
-    let path = file("gmail.db")?;
-    let db = Database::connect(&path, write)?;
-    if write {
-        db.execute(gmail::SCHEMA)?;
-    }
-    Ok(db)
+#[derive(Clone, Copy, PartialEq)]
+pub enum Provider {
+    Gmail,
+    Microsoft,
 }
 
-/// What the Settings window shows when nothing is running.
-pub fn status() -> String {
-    let Some(email) = connected_email() else {
-        return "Not connected.".into();
-    };
-    let Ok(count) = database(false).and_then(|db| gmail::count(&db, &email)) else {
-        return format!("{email} · waiting for the first sync");
-    };
-    let synced = file("gmail-synced.txt")
-        .ok()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .unwrap_or_else(|| "never".into());
-    format!("{email}\n{count} messages indexed · last sync: {synced}")
-}
+impl Provider {
+    pub const ALL: [Self; 2] = [Self::Gmail, Self::Microsoft];
 
-/// Messages indexed, bytes on disk and the time of the last sync.
-pub fn info() -> (Option<u64>, u64, Option<String>) {
-    let count = connected_email().and_then(|email| {
-        database(false)
-            .and_then(|db| gmail::count(&db, &email))
-            .ok()
-    });
-    let bytes = ["gmail.db", "gmail.db-wal", "gmail.db-shm"]
-        .iter()
-        .filter_map(|name| std::fs::metadata(file(name).ok()?).ok())
-        .map(|metadata| metadata.len())
-        .sum();
-    let synced = std::fs::read_to_string(file("gmail-synced.txt").unwrap_or_default()).ok();
-    (count, bytes, synced)
-}
-
-fn remove_index() -> Result<()> {
-    for name in [
-        "gmail.db",
-        "gmail.db-wal",
-        "gmail.db-shm",
-        "gmail-synced.txt",
-    ] {
-        match std::fs::remove_file(file(name)?) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("Could not clear local Gmail data. {error}")),
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Gmail => "Gmail",
+            Self::Microsoft => "Microsoft",
         }
     }
-    Ok(())
+
+    /// The name its files and Keychain item start with.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Gmail => "gmail",
+            Self::Microsoft => "microsoft",
+        }
+    }
+
+    /// The signed-in account: what its messages are stored under, and its address.
+    /// Neither is secret, so searching needs no Keychain access.
+    pub fn account(self) -> Option<(String, String)> {
+        match self {
+            Self::Gmail => {
+                let email = read_line("gmail-email.txt")?;
+                Some((email.clone(), email))
+            }
+            Self::Microsoft => {
+                let text = read_line("microsoft-account.txt")?;
+                let (id, email) = text.split_once('\n')?;
+                Some((id.to_owned(), email.to_owned()))
+            }
+        }
+    }
+
+    pub fn database(self, write: bool) -> Result<Database> {
+        let path = file(&format!("{}.db", self.key()))?;
+        let db = Database::connect(&path, write)?;
+        if write {
+            db.execute(match self {
+                Self::Gmail => gmail::SCHEMA,
+                Self::Microsoft => graph::SCHEMA,
+            })?;
+        }
+        Ok(db)
+    }
+
+    pub fn search(self, account: &str, words: &str, limit: usize) -> Result<Vec<Hit>> {
+        let db = self.database(false)?;
+        match self {
+            Self::Gmail => gmail::search(&db, account, words, limit),
+            Self::Microsoft => graph::search(&db, account, words, limit),
+        }
+    }
+
+    fn count(self, account: &str) -> Result<u64> {
+        let db = self.database(false)?;
+        match self {
+            Self::Gmail => gmail::count(&db, account),
+            Self::Microsoft => graph::count(&db, account),
+        }
+    }
+
+    fn database_files(self) -> [String; 3] {
+        ["db", "db-wal", "db-shm"].map(|extension| format!("{}.{extension}", self.key()))
+    }
+
+    fn synced_file(self) -> String {
+        format!("{}-synced.txt", self.key())
+    }
+
+    /// Messages indexed, bytes on disk and the time of the last sync.
+    pub fn info(self) -> (Option<u64>, u64, Option<String>) {
+        let count = self.account().and_then(|(key, _)| self.count(&key).ok());
+        let bytes = self
+            .database_files()
+            .iter()
+            .filter_map(|name| std::fs::metadata(file(name).ok()?).ok())
+            .map(|metadata| metadata.len())
+            .sum();
+        (count, bytes, read_line(&self.synced_file()))
+    }
+
+    /// What the Settings window shows when nothing is running.
+    pub fn status(self) -> String {
+        let Some((key, email)) = self.account() else {
+            return "Not connected.".into();
+        };
+        let Ok(count) = self.count(&key) else {
+            return format!("{email} · waiting for the first sync");
+        };
+        let synced = read_line(&self.synced_file()).unwrap_or_else(|| "never".into());
+        format!("{email}\n{count} messages indexed · last sync: {synced}")
+    }
+
+    pub fn remove_index(self) -> Result<()> {
+        let mut names = self.database_files().to_vec();
+        names.push(self.synced_file());
+        for name in names {
+            match std::fs::remove_file(file(&name)?) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!(
+                        "Could not clear local {} data. {error}",
+                        self.label()
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn load_secret(self) -> Result<Value> {
+        let bytes = get_generic_password(KEYCHAIN_SERVICE, self.key())
+            .map_err(|_| "Could not read the sign-in from the Keychain.")?;
+        serde_json::from_slice(&bytes).map_err(|_| "The saved sign-in is invalid.".into())
+    }
+
+    pub fn save_secret(self, value: &Value) -> Result<()> {
+        set_generic_password(KEYCHAIN_SERVICE, self.key(), value.to_string().as_bytes())
+            .map_err(|error| format!("Could not save the sign-in in the Keychain. {error}"))
+    }
+
+    fn connect(self, https: &Https, input: &str) -> Result<()> {
+        match self {
+            Self::Gmail => connect_gmail(https, Path::new(input)),
+            Self::Microsoft => microsoft::connect(https, input),
+        }
+    }
+
+    fn disconnect(self) -> Result<()> {
+        let _ = delete_generic_password(KEYCHAIN_SERVICE, self.key());
+        let account = match self {
+            Self::Gmail => "gmail-email.txt",
+            Self::Microsoft => "microsoft-account.txt",
+        };
+        let _ = std::fs::remove_file(file(account)?);
+        self.remove_index()
+    }
+
+    fn sync(self, https: &Https, stop: &AtomicBool, show: Show) -> Result<()> {
+        let Some((key, email)) = self.account() else {
+            return Ok(());
+        };
+        publish(show, self, format!("{email}\nSyncing…"));
+        let db = self.database(true)?;
+        let cancelled = || stop.load(Ordering::Relaxed);
+        let progress = |count| publish(show, self, format!("{email}\nSyncing… {count} messages"));
+        let unread = match self {
+            Self::Gmail => gmail::sync_index(&gmail_api(https)?, &db, &key, &cancelled, &progress)?,
+            Self::Microsoft => {
+                graph::sync_index(&microsoft::api(https)?, &db, &key, &cancelled, &progress)?;
+                if cancelled() {
+                    return Err("Microsoft mail sync stopped.".into());
+                }
+                0
+            }
+        };
+        let now = db.prepare(c"SELECT strftime('%Y-%m-%d %H:%M','now','localtime')")?;
+        now.next()?;
+        let mut synced = now.text(0);
+        if unread > 0 {
+            synced.push_str(&format!(" ({unread} could not be read, will retry)"));
+        }
+        std::fs::write(file(&self.synced_file())?, synced).map_err(|error| error.to_string())
+    }
+}
+
+/// Stored as Unix seconds.
+pub fn unix_seconds(millis: &str) -> Result<f64> {
+    millis
+        .parse::<u64>()
+        .map(|millis| (millis / 1000) as f64)
+        .map_err(|_| "Invalid message date.".into())
 }
 
 struct Account {
@@ -109,10 +234,7 @@ struct Account {
 
 impl Account {
     fn load() -> Result<Self> {
-        let bytes = get_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
-            .map_err(|_| "Could not read the Gmail sign-in from the Keychain.")?;
-        let value: Value =
-            serde_json::from_slice(&bytes).map_err(|_| "The saved sign-in is invalid.")?;
+        let value = Provider::Gmail.load_secret()?;
         Ok(Self {
             client_id: required(&value, "client_id")?.to_owned(),
             client_secret: required(&value, "client_secret")?.to_owned(),
@@ -121,17 +243,11 @@ impl Account {
     }
 
     fn save(&self) -> Result<()> {
-        let value = json!({
+        Provider::Gmail.save_secret(&json!({
             "client_id": self.client_id,
             "client_secret": self.client_secret,
             "refresh_token": self.refresh_token,
-        });
-        set_generic_password(
-            KEYCHAIN_SERVICE,
-            KEYCHAIN_ACCOUNT,
-            value.to_string().as_bytes(),
-        )
-        .map_err(|error| format!("Could not save the sign-in in the Keychain. {error}"))
+        }))
     }
 
     fn token<'a>(&'a self, https: &Https, mut fields: Vec<(&'a str, &'a str)>) -> Result<Value> {
@@ -172,17 +288,68 @@ impl Service for Api {
         self.token.send(|token| self.https.get(&url, token))
     }
 
-    /// Stored as Unix seconds.
     fn date(&self, millis: &str) -> Result<f64> {
-        millis
-            .parse::<u64>()
-            .map(|millis| (millis / 1000) as f64)
-            .map_err(|_| "Invalid Gmail date.".into())
+        unix_seconds(millis)
     }
 }
 
+/// The values a finished browser sign-in is exchanged for tokens with.
+pub struct Grant {
+    pub code: String,
+    pub redirect: String,
+    pub verifier: String,
+}
+
 /// Opens the browser for consent and waits, for up to three minutes, for it to return.
-fn connect(https: &Https, client_file: &Path) -> Result<()> {
+pub fn authorize(
+    endpoint: &str,
+    host: &str,
+    client_id: &str,
+    scope: &str,
+    options: &[(&str, &str)],
+) -> Result<Grant> {
+    let mut random = [0; 64];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut random))
+        .map_err(|error| error.to_string())?;
+    let verifier = base64_url(&random[..32]);
+    let state = base64_url(&random[32..]);
+    let challenge = base64_url(&Sha256::digest(verifier.as_bytes()));
+    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|error| error.to_string())?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| error.to_string())?
+        .port();
+    let redirect = format!("http://{host}:{port}/oauth");
+    let mut fields = vec![
+        ("client_id", client_id),
+        ("redirect_uri", &redirect),
+        ("response_type", "code"),
+        ("scope", scope),
+        ("state", &state),
+        ("code_challenge", &challenge),
+        ("code_challenge_method", "S256"),
+    ];
+    fields.extend_from_slice(options);
+    let opened = Command::new("/usr/bin/open")
+        .arg(format!("{endpoint}?{}", form(&fields)))
+        .status()
+        .is_ok_and(|status| status.success());
+    if !opened {
+        return Err("Could not open the browser for sign-in.".into());
+    }
+    let code = callback(listener, &state)?;
+    Ok(Grant {
+        code,
+        redirect,
+        verifier,
+    })
+}
+
+fn connect_gmail(https: &Https, client_file: &Path) -> Result<()> {
     let mut input = Vec::new();
     std::fs::File::open(client_file)
         .and_then(|file| file.take(64 * 1024).read_to_end(&mut input))
@@ -200,51 +367,24 @@ fn connect(https: &Https, client_file: &Path) -> Result<()> {
         refresh_token: String::new(),
     };
 
-    let mut random = [0; 64];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut source| source.read_exact(&mut random))
-        .map_err(|error| error.to_string())?;
-    let verifier = base64_url(&random[..32]);
-    let state = base64_url(&random[32..]);
-    let challenge = base64_url(&Sha256::digest(verifier.as_bytes()));
-    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|error| error.to_string())?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|error| error.to_string())?;
-    let port = listener
-        .local_addr()
-        .map_err(|error| error.to_string())?
-        .port();
-    let redirect = format!("http://127.0.0.1:{port}/oauth");
-    let query = form(&[
-        ("client_id", &account.client_id),
-        ("redirect_uri", &redirect),
-        ("response_type", "code"),
-        ("scope", GMAIL_SCOPE),
-        ("state", &state),
-        ("code_challenge", &challenge),
-        ("code_challenge_method", "S256"),
-        ("access_type", "offline"),
-        ("prompt", "consent select_account"),
-    ]);
-    let opened = Command::new("/usr/bin/open")
-        .arg(format!(
-            "https://accounts.google.com/o/oauth2/v2/auth?{query}"
-        ))
-        .status()
-        .is_ok_and(|status| status.success());
-    if !opened {
-        return Err("Could not open the browser for sign-in.".into());
-    }
-    let code = callback(listener, &state)?;
+    let grant = authorize(
+        "https://accounts.google.com/o/oauth2/v2/auth",
+        "127.0.0.1",
+        &account.client_id,
+        GMAIL_SCOPE,
+        &[
+            ("access_type", "offline"),
+            ("prompt", "consent select_account"),
+        ],
+    )?;
 
     let tokens = account.token(
         https,
         vec![
             ("grant_type", "authorization_code"),
-            ("redirect_uri", &redirect),
-            ("code_verifier", &verifier),
-            ("code", &code),
+            ("redirect_uri", &grant.redirect),
+            ("code_verifier", &grant.verifier),
+            ("code", &grant.code),
         ],
     )?;
     if !tokens["scope"]
@@ -258,54 +398,36 @@ fn connect(https: &Https, client_file: &Path) -> Result<()> {
     let profile = api.get("/profile").map_err(|error| error.to_string())?;
     let email = required(&profile, "emailAddress")?;
     // Keep only the data of the account that is signed in.
-    if connected_email().is_some_and(|previous| previous != email) {
-        remove_index()?;
+    if Provider::Gmail
+        .account()
+        .is_some_and(|(previous, _)| previous != email)
+    {
+        Provider::Gmail.remove_index()?;
     }
     account.save()?;
     std::fs::create_dir_all(config::data_directory()?).map_err(|error| error.to_string())?;
     std::fs::write(file("gmail-email.txt")?, email).map_err(|error| error.to_string())
 }
 
-fn disconnect() -> Result<()> {
-    let _ = delete_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT);
-    let _ = std::fs::remove_file(file("gmail-email.txt")?);
-    remove_index()
-}
-
-fn sync(https: &Https, stop: &AtomicBool, show: fn(String)) -> Result<()> {
-    let Some(email) = connected_email() else {
-        return Ok(());
-    };
-    publish(show, format!("{email}\nSyncing…"));
-    let account = Account::load()?;
-    let mut api = Api::new(https.clone(), account.access(https)?)?;
+fn gmail_api(https: &Https) -> Result<Api> {
+    let mut api = Api::new(https.clone(), Account::load()?.access(https)?)?;
     let renewing = https.clone();
     api.token = api
         .token
         .renewable(move || Account::load()?.access(&renewing));
-    let db = database(true)?;
-    let unread = gmail::sync_index(
-        &api,
-        &db,
-        &email,
-        &|| stop.load(Ordering::Relaxed),
-        &|count| publish(show, format!("{email}\nSyncing… {count} new messages")),
-    )?;
-    let now = db.prepare(c"SELECT strftime('%Y-%m-%d %H:%M','now','localtime')")?;
-    now.next()?;
-    let mut synced = now.text(0);
-    if unread > 0 {
-        synced.push_str(&format!(" ({unread} could not be read, will retry)"));
-    }
-    std::fs::write(file("gmail-synced.txt")?, synced).map_err(|error| error.to_string())
+    Ok(api)
 }
 
-fn publish(show: fn(String), status: String) {
-    DispatchQueue::main().exec_async(move || show(status));
+/// Runs on the main thread with a provider's latest state.
+pub type Show = fn(Provider, String);
+
+fn publish(show: Show, provider: Provider, status: String) {
+    DispatchQueue::main().exec_async(move || show(provider, status));
 }
 
 enum Request {
-    Connect(PathBuf),
+    /// With the OAuth file for Gmail, or the application id for Microsoft.
+    Connect(String),
     Disconnect,
     Sync,
     Enabled(bool),
@@ -319,7 +441,7 @@ pub struct Mail {
 
 impl Mail {
     /// `show` runs on the main thread whenever there is something new to report.
-    pub fn start(enabled: bool, show: fn(String)) -> Self {
+    pub fn start(provider: Provider, enabled: bool, show: Show) -> Self {
         let (requests, queue) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
@@ -328,36 +450,37 @@ impl Mail {
             let mut enabled = enabled;
             let mut request = Some(Request::Sync);
             loop {
+                let sync = || provider.sync(&https, &stopped, show);
                 let result = match request.take() {
-                    Some(Request::Connect(path)) => {
-                        publish(show, "Finish signing in with your browser…".into());
-                        connect(&https, &path).and_then(|()| {
-                            if enabled {
-                                sync(&https, &stopped, show)
-                            } else {
-                                Ok(())
-                            }
-                        })
+                    Some(Request::Connect(input)) => {
+                        stopped.store(false, Ordering::Relaxed);
+                        let waiting = "Finish signing in with your browser…";
+                        publish(show, provider, waiting.into());
+                        provider
+                            .connect(&https, &input)
+                            .and_then(|()| if enabled { sync() } else { Ok(()) })
                     }
                     Some(Request::Disconnect) => {
                         stopped.store(false, Ordering::Relaxed);
-                        disconnect()
+                        provider.disconnect()
                     }
                     Some(Request::Enabled(value)) => {
                         stopped.store(false, Ordering::Relaxed);
                         enabled = value;
                         if value {
-                            sync(&https, &stopped, show)
+                            sync()
                         } else {
-                            remove_index()
+                            provider.remove_index()
                         }
                     }
-                    Some(Request::Sync) if enabled => sync(&https, &stopped, show),
+                    Some(Request::Sync) if enabled => sync(),
                     Some(Request::Sync) | None => Ok(()),
                 };
                 match result {
-                    Ok(()) => publish(show, status()),
-                    Err(error) => publish(show, format!("{}\n{error}", status())),
+                    Ok(()) => publish(show, provider, provider.status()),
+                    Err(error) => {
+                        publish(show, provider, format!("{}\n{error}", provider.status()))
+                    }
                 }
                 request = match queue.recv_timeout(INTERVAL) {
                     Ok(next) => Some(next),
@@ -373,8 +496,8 @@ impl Mail {
         let _ = self.requests.send(request);
     }
 
-    pub fn connect(&self, client_file: PathBuf) {
-        self.send(Request::Connect(client_file));
+    pub fn connect(&self, input: String) {
+        self.send(Request::Connect(input));
     }
 
     pub fn disconnect(&self) {

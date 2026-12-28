@@ -63,6 +63,8 @@ pub fn save(mtm: MainThreadMarker, controller: &Controller, folder: &Path) -> Re
     let db = indexer_core::sqlite::Database::connect(Path::new(":memory:"), true)?;
     db.execute(indexer_core::gmail::SCHEMA)?;
     indexer_core::gmail::search(&db, "nobody", "envío", 1)?;
+    db.execute(indexer_core::microsoft::SCHEMA)?;
+    indexer_core::microsoft::search(&db, "nobody", "envío", 1)?;
     println!("mail index works");
     Ok(())
 }

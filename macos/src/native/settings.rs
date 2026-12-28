@@ -1,6 +1,6 @@
 //! The settings window: one tab per page of the Windows settings that applies here.
 
-use super::{Controller, rect, window};
+use super::{Controller, mail::Provider, rect, window};
 use crate::{
     config::{self, APP_SLOTS, Config, LAYOUTS, Theme},
     folders,
@@ -48,6 +48,9 @@ pub struct Settings {
     sources: Vec<SourceRow>,
     gmail: Retained<NSButton>,
     gmail_status: Retained<NSTextField>,
+    microsoft: Retained<NSButton>,
+    microsoft_client: Retained<NSTextField>,
+    microsoft_status: Retained<NSTextField>,
     cloud: Vec<(String, Retained<NSButton>)>,
     cloud_status: Retained<NSTextField>,
 }
@@ -327,20 +330,10 @@ impl Settings {
         );
 
         let email = page(mtm, &tabs, "Email");
-        let gmail = checkbox(mtm, &email, "Index Gmail messages", 350.0);
-        let gmail_status = live_text(mtm, &email, Rect::new(20.0, 270.0, PAGE_WIDTH - 40.0, 70.0));
-        for (title, action, x, width) in [
-            ("Sign in with Google…", sel!(connectGmail:), 16.0, 180.0),
-            ("Sync now", sel!(syncGmail:), 200.0, 110.0),
-            ("Disconnect", sel!(disconnectGmail:), 314.0, 110.0),
-        ] {
-            let frame = Rect::new(x, 228.0, width, 30.0);
-            button(mtm, &email, controller, title, action, frame);
-        }
-        label(mtm, &email, "Open results in", 20.0, 189.0, 160.0);
+        label(mtm, &email, "Open results in", 20.0, 364.0, 160.0);
         let mail_app = NSPopUpButton::initWithFrame_pullsDown(
             NSPopUpButton::alloc(mtm),
-            rect(Rect::new(188.0, 184.0, 300.0, 28.0)),
+            rect(Rect::new(188.0, 359.0, 300.0, 28.0)),
             false,
         );
         let installed = installed_mail_apps();
@@ -349,7 +342,7 @@ impl Settings {
         if !config.mail_app.is_empty() && !choices.iter().any(|app| app.path == config.mail_app) {
             choices.push(MailApp::at(&config.mail_app));
         }
-        mail_app.addItemWithTitle(&NSString::from_str("Web browser (Gmail)"));
+        mail_app.addItemWithTitle(&NSString::from_str("Web browser"));
         let mut mail_paths = vec![String::new()];
         for app in choices {
             mail_app.addItemWithTitle(&NSString::from_str(&app.name));
@@ -370,18 +363,64 @@ impl Settings {
         } else {
             format!("Detected: {}", detected.join(" · "))
         };
-        note(mtm, &email, &detected, 158.0, 18.0);
-        let mail_note = live_text(mtm, &email, Rect::new(20.0, 116.0, PAGE_WIDTH - 40.0, 34.0));
+        note(mtm, &email, &detected, 338.0, 18.0);
+        let mail_note = live_text(mtm, &email, Rect::new(20.0, 302.0, PAGE_WIDTH - 40.0, 34.0));
+
+        let gmail = checkbox(mtm, &email, "Index Gmail messages", 272.0);
+        let gmail_status = live_text(mtm, &email, Rect::new(20.0, 222.0, PAGE_WIDTH - 40.0, 48.0));
+        let microsoft_buttons = 42.0;
+        for (title, action, x, y, width) in [
+            (
+                "Sign in with Google…",
+                sel!(connectGmail:),
+                16.0,
+                188.0,
+                180.0,
+            ),
+            ("Sync now", sel!(syncGmail:), 200.0, 188.0, 110.0),
+            ("Disconnect", sel!(disconnectGmail:), 314.0, 188.0, 110.0),
+            (
+                "Sign in with Microsoft…",
+                sel!(connectMicrosoft:),
+                16.0,
+                microsoft_buttons,
+                180.0,
+            ),
+            (
+                "Sync now",
+                sel!(syncMicrosoft:),
+                200.0,
+                microsoft_buttons,
+                110.0,
+            ),
+            (
+                "Disconnect",
+                sel!(disconnectMicrosoft:),
+                314.0,
+                microsoft_buttons,
+                110.0,
+            ),
+        ] {
+            let frame = Rect::new(x, y, width, 30.0);
+            button(mtm, &email, controller, title, action, frame);
+        }
+        let microsoft = checkbox(mtm, &email, "Index Microsoft (Outlook) messages", 156.0);
+        label(mtm, &email, "Application (client) ID", 20.0, 129.0, 160.0);
+        let microsoft_client = NSTextField::textFieldWithString(&NSString::from_str(""), mtm);
+        microsoft_client.setFrame(rect(Rect::new(188.0, 126.0, 330.0, 24.0)));
+        microsoft_client.setUsesSingleLineMode(true);
+        set_text(&microsoft_client, &super::microsoft::client_id());
+        email.addSubview(&microsoft_client);
+        let microsoft_status =
+            live_text(mtm, &email, Rect::new(20.0, 76.0, PAGE_WIDTH - 40.0, 46.0));
         note(
             mtm,
             &email,
-            "Signing in first asks for a file, not an app: the OAuth client JSON of a Google \
-             \"Desktop app\", the same one the Windows app uses. Then your browser opens. \
-             Access is read-only and the sign-in is kept in your Keychain. Search with @m.\n\n\
-             Saving with indexing off deletes the local mail index. Microsoft mail, Slack and \
-             Teams are not built for macOS yet.",
-            14.0,
-            86.0,
+            "Google asks for your OAuth client JSON file, Microsoft for your Entra app's ID. \
+             Access is read-only and sign-ins are kept in your Keychain. Search with @m. \
+             Saving with indexing off deletes that local index.",
+            6.0,
+            30.0,
         );
 
         let profiles = page(mtm, &tabs, "Profiles");
@@ -412,8 +451,11 @@ impl Settings {
             label(mtm, &about, title, x, 262.0, 130.0);
         }
         let mut sources = Vec::new();
-        for (index, name) in ["Cloud folders", "Gmail"].into_iter().enumerate() {
-            let y = 232.0 - 32.0 * index as f64;
+        for (index, name) in ["Cloud folders", "Gmail", "Microsoft mail"]
+            .into_iter()
+            .enumerate()
+        {
+            let y = 232.0 - 30.0 * index as f64;
             label(mtm, &about, name, 20.0, y, 160.0);
             let cells = [
                 cell(mtm, &about, 190.0, y, 130.0),
@@ -433,7 +475,7 @@ impl Settings {
             sources.push(SourceRow { cells });
         }
         for (index, name) in ["Other app data", "Total on disk"].into_iter().enumerate() {
-            let y = 168.0 - 26.0 * index as f64;
+            let y = 140.0 - 24.0 * index as f64;
             label(mtm, &about, name, 20.0, y, 160.0);
             let cells = [
                 cell(mtm, &about, 190.0, y, 130.0),
@@ -478,6 +520,9 @@ impl Settings {
             sources,
             gmail,
             gmail_status,
+            microsoft,
+            microsoft_client,
+            microsoft_status,
             cloud,
             cloud_status,
         };
@@ -485,15 +530,25 @@ impl Settings {
         settings
     }
 
-    pub fn show_gmail(&self, status: &str) {
-        set_text(&self.gmail_status, status);
+    pub fn show_mail(&self, provider: Provider, status: &str) {
+        set_text(
+            match provider {
+                Provider::Gmail => &self.gmail_status,
+                Provider::Microsoft => &self.microsoft_status,
+            },
+            status,
+        );
+    }
+
+    pub fn microsoft_client_id(&self) -> String {
+        text(&self.microsoft_client)
     }
 
     pub fn show_cloud(&self, summary: &[String]) {
         set_text(&self.cloud_status, &summary.join("\n"));
     }
 
-    /// Rows are cloud folders, Gmail, other app data and the total.
+    /// Rows are cloud folders, Gmail, Microsoft mail, other app data and the total.
     pub fn show_sources(&self, sources: &[SourceInfo]) {
         for (row, info) in self.sources.iter().zip(sources) {
             for (cell, value) in row
@@ -546,6 +601,7 @@ impl Settings {
             .selectItemAtIndex(chosen.unwrap_or(0) as isize);
         self.describe_mail_app();
         set_checked(&self.gmail, config.gmail);
+        set_checked(&self.microsoft, config.microsoft);
         for (folder, button) in &self.cloud {
             set_checked(button, config.cloud_folders.contains(folder));
         }
@@ -569,6 +625,7 @@ impl Settings {
         config.set("recent_days", &text(&self.recent_days))?;
         config.set("mail_app", self.chosen_mail_app())?;
         config.gmail = checked(&self.gmail);
+        config.microsoft = checked(&self.microsoft);
         for (folder, button) in &self.cloud {
             if checked(button) {
                 config.set("cloud", folder)?;
@@ -696,8 +753,13 @@ impl Settings {
         Some(PathBuf::from(path.to_string()))
     }
 
-    pub fn index_gmail(&self) {
-        set_checked(&self.gmail, true);
+    /// Ticks the box of a provider that is being signed in to.
+    pub fn index_mail(&self, provider: Provider) {
+        let button = match provider {
+            Provider::Gmail => &self.gmail,
+            Provider::Microsoft => &self.microsoft,
+        };
+        set_checked(button, true);
     }
 }
 

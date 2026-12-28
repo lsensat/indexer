@@ -1,13 +1,13 @@
 //! Indexer's own indexes, searched off the main thread: chosen cloud folders and mail.
 
-use super::mail;
+use super::mail::Provider;
 use crate::mail_apps;
 use crate::{
     folders,
     launcher::{self, Item, Kind, Scope},
 };
 use dispatch2::DispatchQueue;
-use indexer_core::{gmail, matching, net::escape};
+use indexer_core::{gmail::Hit, matching, microsoft, net::escape};
 use std::{
     path::PathBuf,
     sync::{
@@ -180,36 +180,66 @@ fn note(title: &str, subtitle: &str) -> Vec<Item> {
     }]
 }
 
+/// The web address that opens a message with its provider.
+fn web_link(provider: Provider, email: &str, hit: &Hit) -> String {
+    match provider {
+        Provider::Gmail => format!(
+            "https://mail.google.com/mail/?authuser={}#all/{}",
+            escape(email),
+            escape(&hit.thread)
+        ),
+        Provider::Microsoft if microsoft::outlook_url(&hit.link) => hit.link.clone(),
+        Provider::Microsoft => "https://outlook.office.com/mail/".into(),
+    }
+}
+
+/// The newest matches across every connected account.
 fn messages(words: &str, apple_mail: bool) -> Vec<Item> {
-    let Some(email) = mail::connected_email() else {
-        return note("Gmail is not connected", "Settings → Email → Sign in");
-    };
-    let hits = mail::database(false)
-        .and_then(|db| gmail::search(&db, &email, words, launcher::MAX_RESULTS));
-    match hits {
-        Ok(hits) if hits.is_empty() => note("No messages found", &email),
-        Ok(hits) => hits
-            .into_iter()
-            .map(|hit| Item {
+    let accounts: Vec<_> = Provider::ALL
+        .into_iter()
+        .filter_map(|provider| Some((provider, provider.account()?)))
+        .collect();
+    if accounts.is_empty() {
+        return note("No mail account is connected", "Settings → Email → Sign in");
+    }
+    let mut found = Vec::new();
+    let mut indexed = false;
+    for (provider, (key, email)) in &accounts {
+        let Ok(hits) = provider.search(key, words, launcher::MAX_RESULTS) else {
+            continue;
+        };
+        indexed = true;
+        found.extend(hits.into_iter().map(|hit| (*provider, email, hit)));
+    }
+    if !indexed {
+        return note("Mail is not indexed yet", "Wait for the first sync");
+    }
+    if found.is_empty() {
+        return note("No messages found", "");
+    }
+    found.sort_by(|a, b| b.2.received.total_cmp(&a.2.received));
+    found
+        .into_iter()
+        .take(launcher::MAX_RESULTS)
+        .map(|(provider, email, hit)| {
+            let target = apple_mail
+                .then(|| mail_apps::apple_mail_url(&hit.internet_id))
+                .flatten()
+                .unwrap_or_else(|| web_link(provider, email, &hit));
+            let mut subtitle = format!("{} · {}", hit.sender, hit.date);
+            if accounts.len() > 1 {
+                subtitle = format!("{subtitle} · {}", provider.label());
+            }
+            Item {
                 kind: Kind::Mail,
                 title: if hit.subject.is_empty() {
                     "(no subject)".into()
                 } else {
                     hit.subject
                 },
-                subtitle: format!("{} · {}", hit.sender, hit.date),
-                target: apple_mail
-                    .then(|| mail_apps::apple_mail_url(&hit.internet_id))
-                    .flatten()
-                    .unwrap_or_else(|| {
-                        format!(
-                            "https://mail.google.com/mail/?authuser={}#all/{}",
-                            escape(&email),
-                            escape(&hit.thread)
-                        )
-                    }),
-            })
-            .collect(),
-        Err(_) => note("Mail is not indexed yet", "Wait for the first sync"),
-    }
+                subtitle,
+                target,
+            }
+        })
+        .collect()
 }

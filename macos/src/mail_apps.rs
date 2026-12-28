@@ -63,13 +63,13 @@ pub fn is_apple_mail(path: &str) -> bool {
 /// What choosing this app means, shown under the list.
 pub fn explain(path: &str) -> String {
     if path.is_empty() {
-        "Results open in Gmail in your web browser.".into()
+        "Results open in Gmail or Outlook in your web browser.".into()
     } else if is_apple_mail(path) {
         "Results open the exact message in Apple Mail. The account must be set up there too.".into()
     } else {
         format!(
             "Indexer cannot open a particular message in {} yet, so results still open in \
-             Gmail in your browser.",
+             your web browser.",
             MailApp::at(path).name
         )
     }
