@@ -66,6 +66,8 @@ pub fn save(mtm: MainThreadMarker, controller: &Controller, folder: &Path) -> Re
     db.execute(indexer_core::microsoft::SCHEMA)?;
     indexer_core::microsoft::search(&db, "nobody", "envío", 1)?;
     println!("mail index works");
+    // Chat indexes are separate files, with their own `message` table.
+    let db = indexer_core::sqlite::Database::connect(Path::new(":memory:"), true)?;
     db.execute(indexer_core::chat::SCHEMA)?;
     indexer_core::chat::initialize(&db)?;
     indexer_core::chat::search(&db, "envío", 1)?;
