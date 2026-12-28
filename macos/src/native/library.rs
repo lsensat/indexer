@@ -1,13 +1,18 @@
 //! Indexer's own indexes, searched off the main thread: chosen cloud folders and mail.
 
-use super::mail::Provider;
+use super::{chat, mail::Provider};
 use crate::mail_apps;
 use crate::{
     folders,
     launcher::{self, Item, Kind, Scope},
 };
 use dispatch2::DispatchQueue;
-use indexer_core::{gmail::Hit, matching, microsoft, net::escape};
+use indexer_core::{
+    chat::{Kind as Service, valid_link},
+    gmail::Hit,
+    matching, microsoft,
+    net::escape,
+};
 use std::{
     path::PathBuf,
     sync::{
@@ -147,6 +152,9 @@ fn search(generation: u64, query: &str, cloud: &RwLock<Cloud>, apple_mail: bool)
     };
     match scope {
         Scope::Mail => found.mail = messages(words, apple_mail),
+        Scope::Slack => found.mail = chats(&[Service::Slack], words),
+        Scope::Teams => found.mail = chats(&[Service::Teams], words),
+        Scope::Chat => found.mail = chats(&Service::ALL, words),
         Scope::All | Scope::Files if !words.is_empty() => {
             let Ok(cloud) = cloud.read() else {
                 return found;
@@ -240,6 +248,66 @@ fn messages(words: &str, apple_mail: bool) -> Vec<Item> {
                 subtitle,
                 target,
             }
+        })
+        .collect()
+}
+
+/// The newest Slack and Teams matches among the connected services.
+fn chats(services: &[Service], words: &str) -> Vec<Item> {
+    let chat_note = |title: &str, subtitle: &str| {
+        vec![Item {
+            kind: Kind::Chat,
+            title: title.into(),
+            subtitle: subtitle.into(),
+            target: String::new(),
+        }]
+    };
+    let connected: Vec<_> = services
+        .iter()
+        .filter(|&&service| chat::account_label(service).is_some())
+        .collect();
+    if connected.is_empty() {
+        return chat_note("Not connected", "Settings → Messaging → Connect");
+    }
+    if words.is_empty() {
+        return chat_note("Type words to search messages", "");
+    }
+    let mut found = Vec::new();
+    let mut indexed = false;
+    for &&service in &connected {
+        let hits = chat::database(service, false)
+            .and_then(|db| indexer_core::chat::search(&db, words, launcher::MAX_RESULTS));
+        let Ok(hits) = hits else { continue };
+        indexed = true;
+        found.extend(hits.into_iter().map(|hit| (service, hit)));
+    }
+    if !indexed {
+        return chat_note("Messages are not indexed yet", "Wait for the first sync");
+    }
+    if found.is_empty() {
+        return chat_note("No messages found", "");
+    }
+    found.sort_by_key(|(_, hit)| std::cmp::Reverse(hit.sent));
+    found
+        .into_iter()
+        .take(launcher::MAX_RESULTS)
+        .map(|(service, hit)| Item {
+            kind: Kind::Chat,
+            title: hit
+                .text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(160)
+                .collect(),
+            subtitle: format!("{} · {} · {}", hit.sender, hit.location, service.label()),
+            // Only links to the provider's own message pages are opened.
+            target: if valid_link(service, &hit.link) {
+                hit.link
+            } else {
+                String::new()
+            },
         })
         .collect()
 }

@@ -1,6 +1,7 @@
 //! The macOS app: state, commands and the object that receives AppKit callbacks.
 
 mod ax;
+mod chat;
 mod counts;
 mod hotkeys;
 mod https;
@@ -22,6 +23,7 @@ use crate::{
     launcher::{self, Item, Kind},
     report,
 };
+use indexer_core::chat::Kind as Service;
 use input::Command;
 use launcher_window::LauncherWindow;
 use objc2::{
@@ -200,6 +202,8 @@ struct App {
     needs_permission: bool,
     gmail: mail::Mail,
     microsoft: mail::Mail,
+    /// Slack and Teams, in that order.
+    chats: [chat::Chat; 2],
 }
 
 impl App {
@@ -478,8 +482,49 @@ define_class!(
             with_app(|app| match tag {
                 1 => app.gmail.sync_now(),
                 2 => app.microsoft.sync_now(),
+                3 => app.chats[0].sync_now(),
+                4 => app.chats[1].sync_now(),
                 _ => app.launcher.library.rescan(),
             });
+        }
+
+        #[unsafe(method(connectChat:))]
+        fn connect_chat(&self, sender: Option<&NSButton>) {
+            let (Some(kind), Some(settings)) = (service(sender), current_settings()) else {
+                return;
+            };
+            let (client, tenant) = settings.chat_ids(kind);
+            match chat::registration(kind, &client, &tenant) {
+                Ok(registration) => {
+                    settings.index_chat(kind);
+                    with_app(|app| {
+                        match kind {
+                            Service::Slack => app.config.slack = true,
+                            Service::Teams => app.config.teams = true,
+                        }
+                        if let Err(error) = config::save(&app.config) {
+                            app.say(&error);
+                        }
+                        app.chats[kind as usize].set_enabled(true);
+                        app.chats[kind as usize].connect(registration);
+                    });
+                }
+                Err(error) => settings.say(&error),
+            }
+        }
+
+        #[unsafe(method(syncChat:))]
+        fn sync_chat(&self, sender: Option<&NSButton>) {
+            if let Some(kind) = service(sender) {
+                with_app(|app| app.chats[kind as usize].sync_now());
+            }
+        }
+
+        #[unsafe(method(disconnectChat:))]
+        fn disconnect_chat(&self, sender: Option<&NSButton>) {
+            if let Some(kind) = service(sender) {
+                with_app(|app| app.chats[kind as usize].disconnect());
+            }
         }
 
         #[unsafe(method(connectGmail:))]
@@ -679,6 +724,15 @@ fn sources(library: &library::Library) -> Vec<settings::SourceInfo> {
             synced.unwrap_or_else(|| "Never".into()),
         ));
     }
+    for kind in Service::ALL {
+        let (messages, bytes, synced) = chat::info(kind);
+        mail_bytes += bytes;
+        rows.push(row(
+            messages.map_or_else(|| "—".into(), |count| count.to_string()),
+            bytes,
+            synced.unwrap_or_else(|| "Never".into()),
+        ));
+    }
     rows.push(row(
         String::new(),
         total.saturating_sub(mail_bytes),
@@ -727,6 +781,9 @@ fn open_settings(controller: &Controller) {
     for provider in mail::Provider::ALL {
         settings.show_mail(provider, &provider.status());
     }
+    for kind in Service::ALL {
+        settings.show_chat(kind, &chat::status(kind));
+    }
     settings.show_cloud(&cloud);
     settings.show_indexed("Counting what is searchable…");
     SETTINGS.set(Some(settings.clone()));
@@ -750,6 +807,10 @@ fn save_settings() {
     settings.close();
     with_app(|app| {
         let gmail = app.config.gmail != config.gmail;
+        let chats_changed = [
+            app.config.slack != config.slack,
+            app.config.teams != config.teams,
+        ];
         let microsoft = app.config.microsoft != config.microsoft;
         app.config = config;
         app.apply();
@@ -759,10 +820,28 @@ fn save_settings() {
         if microsoft {
             app.microsoft.set_enabled(app.config.microsoft);
         }
+        let chats_on = [app.config.slack, app.config.teams];
+        for ((chat, changed), on) in app.chats.iter().zip(chats_changed).zip(chats_on) {
+            if changed {
+                chat.set_enabled(on);
+            }
+        }
         if app.hotkeys.refused.is_empty() {
             app.say("Settings saved.");
         }
     });
+}
+
+fn service(sender: Option<&NSButton>) -> Option<Service> {
+    let tag = usize::try_from(sender?.tag()).ok()?;
+    Service::ALL.get(tag).copied()
+}
+
+fn chat_status(kind: Service, status: String) {
+    if let Some(settings) = current_settings() {
+        settings.show_chat(kind, &status);
+    }
+    refresh_sources();
 }
 
 fn mail_status(provider: mail::Provider, status: String) {
@@ -906,6 +985,10 @@ pub fn run() {
         needs_permission: false,
         gmail: mail::Mail::start(mail::Provider::Gmail, config.gmail, mail_status),
         microsoft: mail::Mail::start(mail::Provider::Microsoft, config.microsoft, mail_status),
+        chats: [
+            chat::Chat::start(Service::Slack, config.slack, chat_status),
+            chat::Chat::start(Service::Teams, config.teams, chat_status),
+        ],
         mtm,
         status: ui::Status::new(mtm, &controller),
         config,

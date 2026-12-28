@@ -214,6 +214,10 @@ pub fn icon_for(item: &Item) -> Option<Retained<NSImage>> {
             &NSString::from_str("envelope"),
             None,
         ),
+        Kind::Chat => NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str("bubble.left"),
+            None,
+        ),
         Kind::App | Kind::File => {
             Some(NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&item.target)))
         }

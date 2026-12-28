@@ -143,6 +143,9 @@ pub struct Config {
     pub gmail: bool,
     /// Whether a connected Microsoft account is indexed.
     pub microsoft: bool,
+    /// Whether connected Slack and Teams accounts are indexed.
+    pub slack: bool,
+    pub teams: bool,
     /// The cloud folders whose file names are indexed.
     pub cloud_folders: Vec<String>,
     /// An application path or web address per number key, or empty.
@@ -174,6 +177,8 @@ impl Default for Config {
             mail_app: String::new(),
             gmail: true,
             microsoft: true,
+            slack: false,
+            teams: false,
             cloud_folders: Vec::new(),
             apps: Default::default(),
         }
@@ -263,6 +268,18 @@ impl Config {
                     _ => return Err("Microsoft mail must be on or off.".into()),
                 };
             }
+            "slack" | "teams" => {
+                let on = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("Messaging must be on or off.".into()),
+                };
+                if field == "slack" {
+                    self.slack = on;
+                } else {
+                    self.teams = on;
+                }
+            }
             // One line per folder.
             "cloud" => {
                 if !value.starts_with('/') || value.chars().any(char::is_control) {
@@ -347,6 +364,10 @@ impl Config {
         } else {
             "microsoft=off\n"
         });
+        for (name, on) in [("slack", self.slack), ("teams", self.teams)] {
+            let value = if on { "on" } else { "off" };
+            text.push_str(&format!("{name}={value}\n"));
+        }
         if !self.mail_app.is_empty() {
             text.push_str(&format!("mail_app={}\n", self.mail_app));
         }
@@ -470,6 +491,8 @@ mod tests {
             ("app_1", "/Applications/Safari.app"),
             ("gmail", "off"),
             ("microsoft", "off"),
+            ("slack", "on"),
+            ("teams", "on"),
             ("mail_app", "/System/Applications/Mail.app"),
             ("cloud", "/Users/me/Library/CloudStorage/GoogleDrive-a@b.io"),
             ("app_0", "https://example.com/a?b=c"),

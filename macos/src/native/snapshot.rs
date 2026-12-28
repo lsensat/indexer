@@ -66,6 +66,10 @@ pub fn save(mtm: MainThreadMarker, controller: &Controller, folder: &Path) -> Re
     db.execute(indexer_core::microsoft::SCHEMA)?;
     indexer_core::microsoft::search(&db, "nobody", "envío", 1)?;
     println!("mail index works");
+    db.execute(indexer_core::chat::SCHEMA)?;
+    indexer_core::chat::initialize(&db)?;
+    indexer_core::chat::search(&db, "envío", 1)?;
+    println!("message index works");
     Ok(())
 }
 

@@ -1,4 +1,4 @@
-use crate::{config, credentials, mail_filter, sqlite::Database};
+use crate::{config, credentials, mail_filter, sqlite::Database, storage_info};
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
@@ -7,29 +7,21 @@ use std::{
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 #[path = "messaging_api.rs"]
 mod api;
-#[path = "messaging_sync.rs"]
-mod sync_store;
+
+use indexer_core::chat::{
+    self, Account, Kind, Registration, SCHEMA, now, valid_link, valid_slack_client_id,
+};
 
 pub type Result<T> = std::result::Result<T, String>;
 const SYNC_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const RETRY_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const LIMIT: usize = 100;
 const SLACK_REGISTRATION_FILE: &str = "slack-messages-client-id.txt";
-const SCHEMA: &std::ffi::CStr = c"
-PRAGMA journal_mode=WAL;
-PRAGMA secure_delete=ON;
-CREATE TABLE IF NOT EXISTS message (
-    conversation TEXT NOT NULL, id TEXT NOT NULL, text TEXT NOT NULL,
-    sender TEXT NOT NULL, location TEXT NOT NULL, sent INTEGER NOT NULL, link TEXT NOT NULL,
-    PRIMARY KEY (conversation,id)
-) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS message_date ON message(sent DESC);";
-
 static INDEX_ACCESS: [RwLock<()>; 2] = [RwLock::new(()), RwLock::new(())];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -73,20 +65,22 @@ impl Source {
         }
     }
 
+    pub fn kind(self) -> Kind {
+        match self {
+            Self::Slack => Kind::Slack,
+            Self::Teams => Kind::Teams,
+        }
+    }
+
     pub fn registration(self) -> Option<Registration> {
         match self {
-            Self::Slack => Registration::slack(),
-            Self::Teams => Registration::teams(),
+            Self::Slack => slack_registration(),
+            Self::Teams => teams_registration(),
         }
     }
 
     pub fn registration_required(self) -> &'static str {
-        match self {
-            Self::Slack => "Slack sign-in needs an app approved for your workspace.",
-            Self::Teams => {
-                "Teams sign-in needs an approved app registration from your organization."
-            }
-        }
+        self.kind().registration_required()
     }
 
     pub fn ready_to_connect(self) -> bool {
@@ -110,100 +104,38 @@ impl Preferences {
     }
 }
 
-pub struct Registration {
-    pub client: String,
-    tenant: Option<String>,
+fn slack_registration() -> Option<Registration> {
+    let client = option_env!("INDEXER_SLACK_CLIENT_ID")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("INDEXER_SLACK_CLIENT_ID").ok())
+        .or_else(|| load(Source::Slack).ok().map(|account| account.client))
+        .or_else(|| {
+            let dir = config::data_directory().ok()?;
+            fs::read_to_string(dir.join(SLACK_REGISTRATION_FILE)).ok()
+        })?;
+    Registration::slack(&client)
 }
 
-impl Registration {
-    fn slack() -> Option<Self> {
-        let client = option_env!("INDEXER_SLACK_CLIENT_ID")
-            .map(str::to_owned)
-            .or_else(|| std::env::var("INDEXER_SLACK_CLIENT_ID").ok())
-            .or_else(|| {
-                Account::load(Source::Slack)
-                    .ok()
-                    .map(|account| account.client)
-            })
-            .or_else(|| {
-                let dir = config::data_directory().ok()?;
-                fs::read_to_string(dir.join(SLACK_REGISTRATION_FILE)).ok()
-            })?;
-        let client = client.trim();
-        valid_slack_client_id(client).then(|| Self {
-            client: client.into(),
-            tenant: None,
-        })
+pub fn teams_registration() -> Option<Registration> {
+    if let Some(client) = option_env!("INDEXER_TEAMS_CLIENT_ID") {
+        return Registration::teams(client, option_env!("INDEXER_TEAMS_TENANT_ID"));
     }
-
-    pub fn teams() -> Option<Self> {
-        fn configured(client: &str, tenant: Option<&str>) -> Option<Registration> {
-            use crate::microsoft_mail::valid_client_id;
-            let client = client.trim();
-            let tenant = tenant.map(str::trim).filter(|tenant| !tenant.is_empty());
-            if !valid_client_id(client) || tenant.is_some_and(|tenant| !valid_client_id(tenant)) {
-                return None;
-            }
-            Some(Registration {
-                client: client.into(),
-                tenant: tenant.map(str::to_owned),
-            })
-        }
-
-        if let Some(client) = option_env!("INDEXER_TEAMS_CLIENT_ID") {
-            return configured(client, option_env!("INDEXER_TEAMS_TENANT_ID"));
-        }
-        if let Ok(client) = std::env::var("INDEXER_TEAMS_CLIENT_ID") {
-            let tenant = std::env::var("INDEXER_TEAMS_TENANT_ID").ok();
-            return configured(&client, tenant.as_deref());
-        }
-        if let Ok(account) = Account::load(Source::Teams) {
-            return configured(&account.client, account.tenant.as_deref());
-        }
-        configured(&crate::microsoft_mail::client_id(), None)
+    if let Ok(client) = std::env::var("INDEXER_TEAMS_CLIENT_ID") {
+        let tenant = std::env::var("INDEXER_TEAMS_TENANT_ID").ok();
+        return Registration::teams(&client, tenant.as_deref());
     }
-}
-
-fn valid_slack_client_id(client: &str) -> bool {
-    client.len() <= 80
-        && client.split_once('.').is_some_and(|(first, second)| {
-            !first.is_empty()
-                && !second.is_empty()
-                && first
-                    .bytes()
-                    .chain(second.bytes())
-                    .all(|byte| byte.is_ascii_digit())
-        })
-}
-
-#[derive(Serialize, Deserialize)]
-struct Account {
-    identity: String,
-    label: String,
-    client: String,
-    #[serde(default)]
-    tenant: Option<String>,
-    access: String,
-    refresh: Option<String>,
-    expires: u64,
-    workspace_url: Option<String>,
-}
-
-impl Account {
-    fn load(source: Source) -> Result<Self> {
-        credentials::load_account(&source.credential_file())
+    if let Ok(account) = load(Source::Teams) {
+        return Registration::teams(&account.client, account.tenant.as_deref());
     }
-
-    fn save(&self, source: Source) -> Result<()> {
-        credentials::save_account(&source.credential_file(), self)
-    }
+    Registration::teams(&crate::microsoft_mail::client_id(), None)
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+fn load(source: Source) -> Result<Account> {
+    credentials::load_account(&source.credential_file())
+}
+
+fn save(account: &Account, source: Source) -> Result<()> {
+    credentials::save_account(&source.credential_file(), account)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -218,18 +150,8 @@ pub struct Message {
 
 impl Message {
     pub fn url(&self) -> Option<&str> {
-        api::valid_link(self.source, &self.link).then_some(&self.link)
+        valid_link(self.source.kind(), &self.link).then_some(&self.link)
     }
-}
-
-struct IndexedMessage<'a> {
-    conversation: &'a str,
-    id: &'a str,
-    text: &'a str,
-    sender: &'a str,
-    location: &'a str,
-    sent: u64,
-    link: &'a str,
 }
 
 fn index(source: Source, write: bool) -> Result<Option<Database>> {
@@ -244,7 +166,7 @@ fn index(source: Source, write: bool) -> Result<Option<Database>> {
     let db = if write {
         let db = Database::connect(&path, true)?;
         db.execute(SCHEMA)?;
-        sync_store::initialize(&db)?;
+        chat::initialize(&db)?;
         db
     } else {
         let db = Database::connect(&path, false)?;
@@ -271,23 +193,12 @@ fn purge(source: Source) -> Result<()> {
     Ok(())
 }
 
-fn count(db: &Database) -> Result<u64> {
-    let row = db.prepare(c"SELECT count(*) FROM message")?;
-    if row.next()? {
-        row.text(0)
-            .parse()
-            .map_err(|_| "Could not read the message count.".into())
-    } else {
-        Ok(0)
-    }
-}
-
 fn sync(
     source: Source,
     cancelled: &impl Fn() -> bool,
     running: &impl Fn(String, bool),
 ) -> Result<String> {
-    let mut account = Account::load(source)?;
+    let mut account = load(source)?;
     let db = index(source, true)?.ok_or("Could not open the local message index.")?;
     let report_at = std::cell::Cell::new(std::time::Instant::now());
     let progress = |checked| {
@@ -296,12 +207,15 @@ fn sync(
             report_at.set(std::time::Instant::now());
         }
     };
-    let sync = sync_store::Sync::begin(&db, now(), &progress)?;
-    let restricted = api::scan(source, &mut account, cancelled, &sync)?;
+    let sync = chat::Sync::begin(&db, now(), &progress)?;
+    let restricted = api::scan(source.kind(), &mut account, cancelled, &sync)?;
     if cancelled() {
         return Err("Indexing stopped.".into());
     }
     let total = sync.finish(restricted == 0)?;
+    if restricted == 0 {
+        db.transaction(|| storage_info::record_sync(&db))?;
+    }
     let suffix = if restricted == 0 {
         String::new()
     } else {
@@ -515,15 +429,16 @@ impl Worker {
                     Ok(Action::Connect(next, registration)) => {
                         active = next;
                         report("Waiting for authorization in your browser…".into(), true);
-                        let result =
-                            api::authorize(source, owner, registration).and_then(|account| {
-                                if !Account::load(source)
+                        let result = api::authorize(source.kind(), owner, registration).and_then(
+                            |account| {
+                                if !load(source)
                                     .is_ok_and(|prior| prior.identity == account.identity)
                                 {
                                     purge(source)?;
                                 }
-                                account.save(source)
-                            });
+                                save(&account, source)
+                            },
+                        );
                         match result {
                             Ok(()) => {
                                 sync_now = enabled == Some(true);
@@ -541,7 +456,7 @@ impl Worker {
                         active = next;
                         // Preserve the public app identifier when removing the account credentials.
                         if source == Source::Slack
-                            && let Ok(account) = Account::load(source)
+                            && let Ok(account) = load(source)
                             && valid_slack_client_id(&account.client)
                             && let Ok(dir) = config::data_directory()
                         {
@@ -629,7 +544,7 @@ mod tests {
                 ('general','2','Réunion publique','Laura','General',75,'2'),
                 ('general','3','Réunion privée','Laura','General',80,'3')",
             )?;
-            sync_store::initialize(&db)?;
+            chat::initialize(&db)?;
             let terms = mail_filter::search_terms("laura \"reunion publique\"", true);
             read_messages(&db, source, &terms, &|| false)
         })

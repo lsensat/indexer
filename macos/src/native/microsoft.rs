@@ -108,6 +108,7 @@ pub fn connect(https: &Https, client_id: &str) -> Result<()> {
     let grant = mail::authorize(
         AUTHORITY,
         "localhost",
+        0,
         client_id,
         SCOPES,
         &[("prompt", "select_account"), ("response_mode", "query")],

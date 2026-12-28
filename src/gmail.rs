@@ -7,7 +7,6 @@ use crate::{
     outlook::{self, Message, Preview, PreviewContact},
     sqlite::{Database, Statement},
 };
-pub(crate) use indexer_core::gmail::html_to_text;
 use indexer_core::gmail::{SCHEMA, Service, count, decode_header, sync_index};
 use serde_json::Value;
 use std::{path::Path, sync::RwLock};
@@ -352,6 +351,7 @@ pub fn open_info(message: &Message) -> Result<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use indexer_core::gmail::html_to_text;
 
     #[test]
     fn local_search_reuses_outlook_filters() -> Result<()> {

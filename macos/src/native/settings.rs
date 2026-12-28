@@ -1,12 +1,13 @@
 //! The settings window: one tab per page of the Windows settings that applies here.
 
-use super::{Controller, mail::Provider, rect, window};
+use super::{Controller, chat, mail::Provider, rect, window};
 use crate::{
     config::{self, APP_SLOTS, Config, LAYOUTS, Theme},
     folders,
     hints::Rect,
     mail_apps::{self, MailApp},
 };
+use indexer_core::chat::Kind;
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, runtime::Sel, sel};
 use objc2_app_kit::{
     NSBezelStyle, NSButton, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSFont,
@@ -16,10 +17,10 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSObjectProtocol, NSString, NSURL};
 use std::path::PathBuf;
 
-const WIDTH: f64 = 760.0;
+const WIDTH: f64 = 860.0;
 const HEIGHT: f64 = 500.0;
 /// The area of a tab, inside the window.
-const PAGE_WIDTH: f64 = 720.0;
+const PAGE_WIDTH: f64 = 820.0;
 const PAGE_HEIGHT: f64 = 390.0;
 const APPEARANCE: [(&str, &str); 4] = [
     ("hint_background", "Hint background"),
@@ -51,6 +52,8 @@ pub struct Settings {
     microsoft: Retained<NSButton>,
     microsoft_client: Retained<NSTextField>,
     microsoft_status: Retained<NSTextField>,
+    tenant: Retained<NSTextField>,
+    chats: Vec<ChatControls>,
     cloud: Vec<(String, Retained<NSButton>)>,
     cloud_status: Retained<NSTextField>,
 }
@@ -60,6 +63,22 @@ pub struct SourceInfo {
     pub items: String,
     pub disk: String,
     pub synced: String,
+}
+
+/// The controls of one messaging service.
+struct ChatControls {
+    enabled: Retained<NSButton>,
+    client: Retained<NSTextField>,
+    status: Retained<NSTextField>,
+}
+
+fn entry(mtm: MainThreadMarker, page: &NSView, y: f64, value: &str) -> Retained<NSTextField> {
+    let field = NSTextField::textFieldWithString(&NSString::from_str(""), mtm);
+    field.setFrame(rect(Rect::new(188.0, y, 330.0, 24.0)));
+    field.setUsesSingleLineMode(true);
+    set_text(&field, value);
+    page.addSubview(&field);
+    field
 }
 
 struct SourceRow {
@@ -423,6 +442,62 @@ impl Settings {
             30.0,
         );
 
+        let messaging = page(mtm, &tabs, "Messaging");
+        let mut chats = Vec::new();
+        let mut tenant = None;
+        // Each block is laid out down from its checkbox.
+        for (index, (kind, top)) in [(Kind::Slack, 362.0), (Kind::Teams, 208.0)]
+            .into_iter()
+            .enumerate()
+        {
+            let title = format!("Index {} messages", kind.label());
+            let enabled = checkbox(mtm, &messaging, &title, top);
+            let what = match kind {
+                Kind::Slack => "Slack app Client ID",
+                Kind::Teams => "Application (client) ID",
+            };
+            label(mtm, &messaging, what, 20.0, top - 27.0, 160.0);
+            let client = entry(mtm, &messaging, top - 30.0, &chat::client_id(kind));
+            let mut next = top - 30.0;
+            if kind == Kind::Teams {
+                label(
+                    mtm,
+                    &messaging,
+                    "Tenant ID (optional)",
+                    20.0,
+                    next - 27.0,
+                    160.0,
+                );
+                tenant = Some(entry(mtm, &messaging, next - 30.0, &chat::teams_tenant()));
+                next -= 30.0;
+            }
+            let frame = Rect::new(20.0, next - 54.0, PAGE_WIDTH - 40.0, 48.0);
+            let status = live_text(mtm, &messaging, frame);
+            for (title, action, x, width) in [
+                ("Connect", sel!(connectChat:), 16.0, 130.0),
+                ("Sync now", sel!(syncChat:), 150.0, 110.0),
+                ("Disconnect", sel!(disconnectChat:), 264.0, 110.0),
+            ] {
+                let frame = Rect::new(x, next - 88.0, width, 30.0);
+                let button = button(mtm, &messaging, controller, title, action, frame);
+                button.setTag(index as isize);
+            }
+            chats.push(ChatControls {
+                enabled,
+                client,
+                status,
+            });
+        }
+        note(
+            mtm,
+            &messaging,
+            "Both need an app approved by your workspace or organization. Slack's redirect \
+             URL is http://localhost:48271/oauth and Teams' is http://localhost/oauth. Search \
+             with @slack, @teams or @chat. Turning indexing off and saving deletes that index.",
+            4.0,
+            34.0,
+        );
+
         let profiles = page(mtm, &tabs, "Profiles");
         note(
             mtm,
@@ -451,11 +526,11 @@ impl Settings {
             label(mtm, &about, title, x, 262.0, 130.0);
         }
         let mut sources = Vec::new();
-        for (index, name) in ["Cloud folders", "Gmail", "Microsoft mail"]
+        for (index, name) in ["Cloud folders", "Gmail", "Microsoft mail", "Slack", "Teams"]
             .into_iter()
             .enumerate()
         {
-            let y = 232.0 - 30.0 * index as f64;
+            let y = 232.0 - 28.0 * index as f64;
             label(mtm, &about, name, 20.0, y, 160.0);
             let cells = [
                 cell(mtm, &about, 190.0, y, 130.0),
@@ -475,7 +550,7 @@ impl Settings {
             sources.push(SourceRow { cells });
         }
         for (index, name) in ["Other app data", "Total on disk"].into_iter().enumerate() {
-            let y = 140.0 - 24.0 * index as f64;
+            let y = 92.0 - 22.0 * index as f64;
             label(mtm, &about, name, 20.0, y, 160.0);
             let cells = [
                 cell(mtm, &about, 190.0, y, 130.0),
@@ -486,15 +561,15 @@ impl Settings {
             cells[2].setHidden(true);
             sources.push(SourceRow { cells });
         }
-        let indexed = live_text(mtm, &about, Rect::new(20.0, 12.0, PAGE_WIDTH - 40.0, 100.0));
+        let indexed = live_text(mtm, &about, Rect::new(20.0, 2.0, PAGE_WIDTH - 40.0, 62.0));
 
         let status = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
         status.setFrame(rect(Rect::new(20.0, 10.0, 400.0, 36.0)));
         status.setTextColor(Some(&NSColor::secondaryLabelColor()));
         content.addSubview(&status);
         for (title, action, key, x) in [
-            ("Cancel", sel!(cancelSettings:), "\u{1b}", 432.0),
-            ("Save", sel!(saveSettings:), "\r", 530.0),
+            ("Cancel", sel!(cancelSettings:), "\u{1b}", WIDTH - 208.0),
+            ("Save", sel!(saveSettings:), "\r", WIDTH - 110.0),
         ] {
             let frame = Rect::new(x, 14.0, 90.0, 30.0);
             let button = button(mtm, &content, controller, title, action, frame);
@@ -523,6 +598,8 @@ impl Settings {
             microsoft,
             microsoft_client,
             microsoft_status,
+            chats,
+            tenant: tenant.expect("the Teams block has a tenant field"),
             cloud,
             cloud_status,
         };
@@ -544,11 +621,29 @@ impl Settings {
         text(&self.microsoft_client)
     }
 
+    pub fn show_chat(&self, kind: Kind, status: &str) {
+        set_text(&self.chats[kind as usize].status, status);
+    }
+
+    /// The client and tenant identifiers typed for a service.
+    pub fn chat_ids(&self, kind: Kind) -> (String, String) {
+        let tenant = match kind {
+            Kind::Slack => String::new(),
+            Kind::Teams => text(&self.tenant),
+        };
+        (text(&self.chats[kind as usize].client), tenant)
+    }
+
+    pub fn index_chat(&self, kind: Kind) {
+        set_checked(&self.chats[kind as usize].enabled, true);
+    }
+
     pub fn show_cloud(&self, summary: &[String]) {
         set_text(&self.cloud_status, &summary.join("\n"));
     }
 
-    /// Rows are cloud folders, Gmail, Microsoft mail, other app data and the total.
+    /// Rows are cloud folders, Gmail, Microsoft mail, Slack, Teams, other app data and
+    /// the total.
     pub fn show_sources(&self, sources: &[SourceInfo]) {
         for (row, info) in self.sources.iter().zip(sources) {
             for (cell, value) in row
@@ -602,6 +697,9 @@ impl Settings {
         self.describe_mail_app();
         set_checked(&self.gmail, config.gmail);
         set_checked(&self.microsoft, config.microsoft);
+        for (controls, on) in self.chats.iter().zip([config.slack, config.teams]) {
+            set_checked(&controls.enabled, on);
+        }
         for (folder, button) in &self.cloud {
             set_checked(button, config.cloud_folders.contains(folder));
         }
@@ -626,6 +724,8 @@ impl Settings {
         config.set("mail_app", self.chosen_mail_app())?;
         config.gmail = checked(&self.gmail);
         config.microsoft = checked(&self.microsoft);
+        config.slack = checked(&self.chats[Kind::Slack as usize].enabled);
+        config.teams = checked(&self.chats[Kind::Teams as usize].enabled);
         for (folder, button) in &self.cloud {
             if checked(button) {
                 config.set("cloud", folder)?;

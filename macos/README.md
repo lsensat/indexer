@@ -32,10 +32,18 @@ delegated permissions **Mail.Read** and **User.Read**. No client secret is neede
 organization may require an administrator's consent. Enter its Application (client) ID
 under **Settings → Email** and choose **Sign in with Microsoft…**.
 
+## Slack and Teams
+
+Enter the app's identifier under **Settings → Messaging** and choose **Connect**. Both
+need an app approved by your workspace or organization, set up as described in the
+[Windows instructions](../README.md#search-slack-and-teams): Slack's redirect URL is
+`http://localhost:48271/oauth`, Teams' is `http://localhost/oauth`. Search with
+`@slack`, `@teams` or `@chat`.
+
 **Open results in** lists the installed mail apps. Apple Mail opens the exact message;
 with any other choice, results open in Gmail or Outlook on the web.
 
-Not yet ported from Windows: classic Outlook profile search, Slack and Teams search, mail
+Not yet ported from Windows: classic Outlook profile search, mail
 filters and preview, search from within hints, app switching shortcuts, double-click
 hints and storage details. Logic shared with Windows lives in `../core`.
 

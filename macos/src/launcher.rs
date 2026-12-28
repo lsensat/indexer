@@ -16,6 +16,7 @@ pub enum Kind {
     App,
     File,
     Mail,
+    Chat,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,7 +77,7 @@ pub fn scan_apps(roots: &[PathBuf]) -> Vec<App> {
 }
 
 /// Shown under the empty search field.
-pub const TIPS: &str = "@m mail  ·  @a apps  ·  @d documents  ·  = calculate  ·  ↑↓ move  ·  \
+pub const TIPS: &str = "@m mail  ·  @chat messages  ·  @a apps  ·  @d documents  ·  = calculate  ·  ↑↓ move  ·  \
                         ⏎ open  ·  ⌥⏎ show in Finder  ·  esc close";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +86,10 @@ pub enum Scope {
     Apps,
     Files,
     Mail,
+    Slack,
+    Teams,
+    /// Slack and Teams together.
+    Chat,
 }
 
 /// Splits a leading `@a`, `@app`, `@d` or `@doc` from the words to search for.
@@ -95,6 +100,9 @@ pub fn scoped(query: &str) -> (Scope, &str) {
         "@a" | "@app" => (Scope::Apps, rest.trim()),
         "@d" | "@doc" => (Scope::Files, rest.trim()),
         "@m" | "@mail" => (Scope::Mail, rest.trim()),
+        "@slack" => (Scope::Slack, rest.trim()),
+        "@teams" => (Scope::Teams, rest.trim()),
+        "@chat" => (Scope::Chat, rest.trim()),
         _ => (Scope::All, query),
     }
 }
@@ -102,7 +110,7 @@ pub fn scoped(query: &str) -> (Scope, &str) {
 /// The word to hand to Spotlight; the full query then ranks what it returns.
 pub fn search_term(query: &str) -> Option<String> {
     let (scope, query) = scoped(query);
-    if matches!(scope, Scope::Apps | Scope::Mail) {
+    if !matches!(scope, Scope::All | Scope::Files) {
         return None;
     }
     query
@@ -128,11 +136,14 @@ pub fn is_user_file(path: &Path, home: &Path) -> bool {
         })
 }
 
-/// `mail` holds the messages already found for the words of an `@m` query.
-pub fn results(query: &str, apps: &[App], files: &[PathBuf], mail: &[Item]) -> Vec<Item> {
+/// `messages` holds what was already found for a mail or messaging query.
+pub fn results(query: &str, apps: &[App], files: &[PathBuf], messages: &[Item]) -> Vec<Item> {
     let (scope, query) = scoped(query);
-    if scope == Scope::Mail {
-        return mail.iter().take(MAX_RESULTS).cloned().collect();
+    if matches!(
+        scope,
+        Scope::Mail | Scope::Slack | Scope::Teams | Scope::Chat
+    ) {
+        return messages.iter().take(MAX_RESULTS).cloned().collect();
     }
     if query.is_empty() {
         if scope == Scope::Apps {
@@ -290,6 +301,8 @@ mod tests {
                 .all(|item| item.kind != Kind::Mail)
         );
         assert_eq!(search_term("@m report"), None);
+        assert_eq!(search_term("@chat report"), None);
+        assert_eq!(scoped("@teams hi"), (Scope::Teams, "hi"));
     }
 
     #[test]

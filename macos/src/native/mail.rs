@@ -32,7 +32,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, String>;
 
-const KEYCHAIN_SERVICE: &str = "com.indexer.macos";
+pub const KEYCHAIN_SERVICE: &str = "com.indexer.macos";
 const INTERVAL: Duration = Duration::from_secs(300);
 
 pub fn file(name: &str) -> Result<PathBuf> {
@@ -304,6 +304,7 @@ pub struct Grant {
 pub fn authorize(
     endpoint: &str,
     host: &str,
+    port: u16,
     client_id: &str,
     scope: &str,
     options: &[(&str, &str)],
@@ -315,7 +316,7 @@ pub fn authorize(
     let verifier = base64_url(&random[..32]);
     let state = base64_url(&random[32..]);
     let challenge = base64_url(&Sha256::digest(verifier.as_bytes()));
-    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|error| error.to_string())?;
+    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|error| error.to_string())?;
     listener
         .set_nonblocking(true)
         .map_err(|error| error.to_string())?;
@@ -328,11 +329,13 @@ pub fn authorize(
         ("client_id", client_id),
         ("redirect_uri", &redirect),
         ("response_type", "code"),
-        ("scope", scope),
         ("state", &state),
         ("code_challenge", &challenge),
         ("code_challenge_method", "S256"),
     ];
+    if !scope.is_empty() {
+        fields.push(("scope", scope));
+    }
     fields.extend_from_slice(options);
     let opened = Command::new("/usr/bin/open")
         .arg(format!("{endpoint}?{}", form(&fields)))
@@ -370,6 +373,7 @@ fn connect_gmail(https: &Https, client_file: &Path) -> Result<()> {
     let grant = authorize(
         "https://accounts.google.com/o/oauth2/v2/auth",
         "127.0.0.1",
+        0,
         &account.client_id,
         GMAIL_SCOPE,
         &[

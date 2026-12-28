@@ -60,7 +60,9 @@ impl Https {
 
 /// Whose server an address belongs to, for error messages.
 fn provider(url: &str) -> &'static str {
-    if url.contains("googleapis.com/") {
+    if url.starts_with("https://slack.com/") {
+        "Slack"
+    } else if url.contains("googleapis.com/") {
         "Google"
     } else {
         "Microsoft"

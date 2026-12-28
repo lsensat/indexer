@@ -1,10 +1,10 @@
 use super::{IndexedMessage, Result, count};
-use crate::{matching, sqlite::Database, storage_info};
+use crate::{matching, sqlite::Database};
 
 const RECONCILE_AFTER: u64 = 7 * 24 * 60 * 60;
 const OVERLAP: u64 = 120;
 
-pub(super) fn initialize(db: &Database) -> Result<()> {
+pub fn initialize(db: &Database) -> Result<()> {
     db.register_fold()?;
     db.transaction(|| {
         let mut folded = false;
@@ -41,12 +41,12 @@ pub(super) fn initialize(db: &Database) -> Result<()> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Window {
+pub struct Window {
     pub since: u64,
     pub until: u64,
 }
 
-pub(super) enum PageError {
+pub enum PageError {
     ExpiredCursor,
     Failed(String),
 }
@@ -75,7 +75,7 @@ impl From<PageError> for String {
 }
 
 #[derive(Default)]
-pub(super) struct Batch {
+pub struct Batch {
     entries: Vec<Change>,
     pub threads: Vec<(String, String)>,
     pub next: Option<String>,
@@ -127,7 +127,7 @@ struct Feed {
     incomplete: bool,
 }
 
-pub(super) struct Sync<'a> {
+pub struct Sync<'a> {
     db: &'a Database,
     cycle: u64,
     started: u64,
@@ -370,9 +370,6 @@ impl<'a> Sync<'a> {
             update.bind_boolean(1, Some(self.full))?;
             update.bind(2, &self.started.to_string())?;
             update.run()?;
-            if complete {
-                storage_info::record_sync(self.db)?;
-            }
             count(self.db)
         })
     }

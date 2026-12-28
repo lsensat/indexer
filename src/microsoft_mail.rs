@@ -12,7 +12,6 @@ use serde_json::Value;
 use std::sync::RwLock;
 use windows::core::w;
 
-pub(crate) use indexer_core::microsoft::utc_millis;
 pub use indexer_core::microsoft::valid_client_id;
 use indexer_core::{
     gmail::Service,
