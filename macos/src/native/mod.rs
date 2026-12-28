@@ -19,6 +19,7 @@ use crate::{
     config::{self, Config, Theme},
     hints::{Rect, Selection},
     launcher::{self, Item, Kind},
+    report,
 };
 use input::Command;
 use launcher_window::LauncherWindow;
@@ -285,6 +286,7 @@ impl App {
 
     /// Puts the current settings into effect.
     fn apply(&mut self) {
+        self.launcher.library.set_mail_app(&self.config.mail_app);
         self.launcher
             .library
             .set_folders(&self.config.cloud_folders);
@@ -385,7 +387,9 @@ fn app_name(target: &str) -> String {
 
 fn open_target(target: &str) -> bool {
     let target = NSString::from_str(target);
-    let url = if config::is_web_address(&target.to_string()) {
+    let url = if target.to_string().starts_with("message://")
+        || config::is_web_address(&target.to_string())
+    {
         NSURL::URLWithString(&target)
     } else {
         Some(NSURL::fileURLWithPath(&target))
@@ -455,6 +459,25 @@ define_class!(
             if let Some(settings) = current_settings() {
                 settings.close();
             }
+        }
+
+        #[unsafe(method(mailAppChanged:))]
+        fn mail_app_changed(&self, _sender: Option<&AnyObject>) {
+            if let Some(settings) = current_settings() {
+                settings.describe_mail_app();
+            }
+        }
+
+        #[unsafe(method(syncSource:))]
+        fn sync_source(&self, sender: Option<&NSButton>) {
+            let gmail = sender.is_some_and(|button| button.tag() == 1);
+            with_app(|app| {
+                if gmail {
+                    app.mail.sync_now();
+                } else {
+                    app.launcher.library.rescan();
+                }
+            });
         }
 
         #[unsafe(method(connectGmail:))]
@@ -616,6 +639,45 @@ fn information(app: &App) -> String {
     )
 }
 
+fn sources(library: &library::Library) -> Vec<settings::SourceInfo> {
+    let row = |items: String, disk: u64, synced: String| settings::SourceInfo {
+        items,
+        disk: report::size(disk),
+        synced,
+    };
+    let (cloud, scanned) = library.stats();
+    let (messages, mail_bytes, synced) = mail::info();
+    let total = config::data_directory().map_or(0, |folder| report::folder_size(&folder));
+    vec![
+        // Cloud folder names are held in memory only.
+        row(
+            cloud.to_string(),
+            0,
+            scanned.map_or_else(|| "Never".into(), report::ago),
+        ),
+        row(
+            messages.map_or_else(|| "—".into(), |count| count.to_string()),
+            mail_bytes,
+            synced.unwrap_or_else(|| "Never".into()),
+        ),
+        row(
+            String::new(),
+            total.saturating_sub(mail_bytes),
+            String::new(),
+        ),
+        row(String::new(), total, String::new()),
+    ]
+}
+
+fn refresh_sources() {
+    let Some(settings) = current_settings() else {
+        return;
+    };
+    if let Some(sources) = with_app(|app| sources(&app.launcher.library)) {
+        settings.show_sources(&sources);
+    }
+}
+
 fn open_settings(controller: &Controller) {
     if let Some(open) = current_settings()
         && open.is_open()
@@ -652,6 +714,7 @@ fn open_settings(controller: &Controller) {
             settings.show_indexed(&report);
         }
     });
+    refresh_sources();
     ui::activate(mtm);
     settings.present();
 }
@@ -681,6 +744,7 @@ fn gmail_status(status: String) {
     if let Some(settings) = current_settings() {
         settings.show_gmail(&status);
     }
+    refresh_sources();
 }
 
 fn library_found(found: library::Found) {
@@ -804,7 +868,7 @@ pub fn run() {
             spotlight: spotlight::Spotlight::start(files_found),
             apps: Vec::new(),
             files: Vec::new(),
-            library: library::Library::start(library_found),
+            library: library::Library::start(library_found, refresh_sources),
             cloud: Vec::new(),
             messages: Vec::new(),
             items: Vec::new(),

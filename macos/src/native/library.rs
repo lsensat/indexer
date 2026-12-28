@@ -1,6 +1,7 @@
 //! Indexer's own indexes, searched off the main thread: chosen cloud folders and mail.
 
 use super::mail;
+use crate::mail_apps;
 use crate::{
     folders,
     launcher::{self, Item, Kind, Scope},
@@ -11,10 +12,11 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError, Sender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const RESCAN: Duration = Duration::from_secs(900);
@@ -26,6 +28,7 @@ struct Cloud {
     files: Vec<PathBuf>,
     /// One line per chosen folder, for the Settings window.
     summary: Vec<String>,
+    scanned: Option<Instant>,
 }
 
 pub struct Found {
@@ -35,23 +38,26 @@ pub struct Found {
 }
 
 pub struct Library {
-    folders: Sender<Vec<PathBuf>>,
+    /// New folders to read, or nothing to read the same ones again.
+    folders: Sender<Option<Vec<PathBuf>>>,
+    apple_mail: Arc<AtomicBool>,
     searches: Sender<(u64, String)>,
     cloud: Arc<RwLock<Cloud>>,
 }
 
 impl Library {
-    /// `deliver` runs on the main thread with the answer to a search.
-    pub fn start(deliver: fn(Found)) -> Self {
+    /// `deliver` runs on the main thread with the answer to a search, and `scanned`
+    /// after the folders have been read.
+    pub fn start(deliver: fn(Found), scanned: fn()) -> Self {
         let cloud = Arc::new(RwLock::new(Cloud::default()));
-        let (folders, chosen) = mpsc::channel::<Vec<PathBuf>>();
+        let (folders, chosen) = mpsc::channel::<Option<Vec<PathBuf>>>();
         let index = cloud.clone();
         thread::spawn(move || {
             let mut roots = Vec::new();
             loop {
                 match chosen.recv_timeout(RESCAN) {
-                    Ok(next) => roots = next,
-                    Err(RecvTimeoutError::Timeout) => {}
+                    Ok(Some(next)) => roots = next,
+                    Ok(None) | Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
                 let mut next = Cloud::default();
@@ -69,20 +75,24 @@ impl Library {
                     ));
                     next.files.extend(files);
                 }
+                next.scanned = (!roots.is_empty()).then(Instant::now);
                 if let Ok(mut index) = index.write() {
                     *index = next;
                 }
+                DispatchQueue::main().exec_async(scanned);
             }
         });
         let (searches, queries) = mpsc::channel::<(u64, String)>();
         let index = cloud.clone();
+        let apple_mail = Arc::new(AtomicBool::new(false));
+        let exact = apple_mail.clone();
         thread::spawn(move || {
             while let Ok(mut request) = queries.recv() {
                 while let Ok(newer) = queries.try_recv() {
                     request = newer;
                 }
                 let (generation, query) = request;
-                let found = search(generation, &query, &index);
+                let found = search(generation, &query, &index, exact.load(Ordering::Relaxed));
                 DispatchQueue::main().exec_async(move || deliver(found));
             }
         });
@@ -90,11 +100,30 @@ impl Library {
             folders,
             searches,
             cloud,
+            apple_mail,
         }
     }
 
     pub fn set_folders(&self, roots: &[String]) {
-        let _ = self.folders.send(roots.iter().map(PathBuf::from).collect());
+        let _ = self
+            .folders
+            .send(Some(roots.iter().map(PathBuf::from).collect()));
+    }
+
+    pub fn rescan(&self) {
+        let _ = self.folders.send(None);
+    }
+
+    pub fn set_mail_app(&self, path: &str) {
+        self.apple_mail
+            .store(mail_apps::is_apple_mail(path), Ordering::Relaxed);
+    }
+
+    /// The number of cloud items held, and how long ago they were read.
+    pub fn stats(&self) -> (usize, Option<Duration>) {
+        self.cloud.read().map_or((0, None), |cloud| {
+            (cloud.files.len(), cloud.scanned.map(|at| at.elapsed()))
+        })
     }
 
     pub fn search(&self, generation: u64, query: &str) {
@@ -109,7 +138,7 @@ impl Library {
     }
 }
 
-fn search(generation: u64, query: &str, cloud: &RwLock<Cloud>) -> Found {
+fn search(generation: u64, query: &str, cloud: &RwLock<Cloud>, apple_mail: bool) -> Found {
     let (scope, words) = launcher::scoped(query);
     let mut found = Found {
         generation,
@@ -117,7 +146,7 @@ fn search(generation: u64, query: &str, cloud: &RwLock<Cloud>) -> Found {
         mail: Vec::new(),
     };
     match scope {
-        Scope::Mail => found.mail = messages(words),
+        Scope::Mail => found.mail = messages(words, apple_mail),
         Scope::All | Scope::Files if !words.is_empty() => {
             let Ok(cloud) = cloud.read() else {
                 return found;
@@ -151,7 +180,7 @@ fn note(title: &str, subtitle: &str) -> Vec<Item> {
     }]
 }
 
-fn messages(words: &str) -> Vec<Item> {
+fn messages(words: &str, apple_mail: bool) -> Vec<Item> {
     let Some(email) = mail::connected_email() else {
         return note("Gmail is not connected", "Settings → Email → Sign in");
     };
@@ -169,11 +198,16 @@ fn messages(words: &str) -> Vec<Item> {
                     hit.subject
                 },
                 subtitle: format!("{} · {}", hit.sender, hit.date),
-                target: format!(
-                    "https://mail.google.com/mail/?authuser={}#all/{}",
-                    escape(&email),
-                    escape(&hit.thread)
-                ),
+                target: apple_mail
+                    .then(|| mail_apps::apple_mail_url(&hit.internet_id))
+                    .flatten()
+                    .unwrap_or_else(|| {
+                        format!(
+                            "https://mail.google.com/mail/?authuser={}#all/{}",
+                            escape(&email),
+                            escape(&hit.thread)
+                        )
+                    }),
             })
             .collect(),
         Err(_) => note("Mail is not indexed yet", "Wait for the first sync"),

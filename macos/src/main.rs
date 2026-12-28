@@ -4,8 +4,10 @@ mod config;
 mod folders;
 mod hints;
 mod launcher;
+mod mail_apps;
 #[cfg(target_os = "macos")]
 mod native;
+mod report;
 
 #[cfg(target_os = "macos")]
 fn main() {

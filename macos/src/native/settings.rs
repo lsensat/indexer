@@ -5,6 +5,7 @@ use crate::{
     config::{self, APP_SLOTS, Config, LAYOUTS, Theme},
     folders,
     hints::Rect,
+    mail_apps::{self, MailApp},
 };
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, runtime::Sel, sel};
 use objc2_app_kit::{
@@ -12,7 +13,7 @@ use objc2_app_kit::{
     NSModalResponseOK, NSOpenPanel, NSPanel, NSPopUpButton, NSSavePanel, NSTabView, NSTabViewItem,
     NSTextField, NSView, NSWindowStyleMask, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSString, NSURL};
+use objc2_foundation::{NSArray, NSObjectProtocol, NSString, NSURL};
 use std::path::PathBuf;
 
 const WIDTH: f64 = 760.0;
@@ -40,10 +41,33 @@ pub struct Settings {
     apps: Vec<Retained<NSTextField>>,
     status: Retained<NSTextField>,
     indexed: Retained<NSTextField>,
+    mail_app: Retained<NSPopUpButton>,
+    /// The app behind each entry of the list; the first is the web.
+    mail_paths: Vec<String>,
+    mail_note: Retained<NSTextField>,
+    sources: Vec<SourceRow>,
     gmail: Retained<NSButton>,
     gmail_status: Retained<NSTextField>,
     cloud: Vec<(String, Retained<NSButton>)>,
     cloud_status: Retained<NSTextField>,
+}
+
+/// What the Information page shows about one indexed source.
+pub struct SourceInfo {
+    pub items: String,
+    pub disk: String,
+    pub synced: String,
+}
+
+struct SourceRow {
+    cells: [Retained<NSTextField>; 3],
+}
+
+fn cell(mtm: MainThreadMarker, page: &NSView, x: f64, y: f64, width: f64) -> Retained<NSTextField> {
+    let cell = NSTextField::labelWithString(&NSString::from_str("—"), mtm);
+    cell.setFrame(rect(Rect::new(x, y, width, 20.0)));
+    page.addSubview(&cell);
+    cell
 }
 
 fn text(field: &NSTextField) -> String {
@@ -313,20 +337,51 @@ impl Settings {
             let frame = Rect::new(x, 228.0, width, 30.0);
             button(mtm, &email, controller, title, action, frame);
         }
+        label(mtm, &email, "Open results in", 20.0, 189.0, 160.0);
+        let mail_app = NSPopUpButton::initWithFrame_pullsDown(
+            NSPopUpButton::alloc(mtm),
+            rect(Rect::new(188.0, 184.0, 300.0, 28.0)),
+            false,
+        );
+        let installed = installed_mail_apps();
+        let mut choices = installed.clone();
+        // A chosen app stays listed even if macOS no longer reports it.
+        if !config.mail_app.is_empty() && !choices.iter().any(|app| app.path == config.mail_app) {
+            choices.push(MailApp::at(&config.mail_app));
+        }
+        mail_app.addItemWithTitle(&NSString::from_str("Web browser (Gmail)"));
+        let mut mail_paths = vec![String::new()];
+        for app in choices {
+            mail_app.addItemWithTitle(&NSString::from_str(&app.name));
+            mail_paths.push(app.path);
+        }
+        unsafe {
+            mail_app.setTarget(Some(controller));
+            mail_app.setAction(Some(sel!(mailAppChanged:)));
+        }
+        email.addSubview(&mail_app);
+        let detected: Vec<_> = installed
+            .iter()
+            .filter(|app| app.known())
+            .map(|app| app.name.as_str())
+            .collect();
+        let detected = if detected.is_empty() {
+            "No mail app was recognised.".to_owned()
+        } else {
+            format!("Detected: {}", detected.join(" · "))
+        };
+        note(mtm, &email, &detected, 158.0, 18.0);
+        let mail_note = live_text(mtm, &email, Rect::new(20.0, 116.0, PAGE_WIDTH - 40.0, 34.0));
         note(
             mtm,
             &email,
-            &format!(
-                "Signing in first asks for a file, not an app: the OAuth client JSON of a \
-                 Google \"Desktop app\", the same one the Windows app uses. Then your browser \
-                 opens. Access is read-only and the sign-in is kept in your Keychain. Search \
-                 with @m.\n\nYour default mail app is {}. For now, results open in Gmail in \
-                 your browser.\n\nSaving with indexing off deletes the local mail index.\n\n\
-                 Microsoft mail, Slack and Teams are not built for macOS yet.",
-                default_mail_app()
-            ),
-            40.0,
-            170.0,
+            "Signing in first asks for a file, not an app: the OAuth client JSON of a Google \
+             \"Desktop app\", the same one the Windows app uses. Then your browser opens. \
+             Access is read-only and the sign-in is kept in your Keychain. Search with @m.\n\n\
+             Saving with indexing off deletes the local mail index. Microsoft mail, Slack and \
+             Teams are not built for macOS yet.",
+            14.0,
+            86.0,
         );
 
         let profiles = page(mtm, &tabs, "Profiles");
@@ -348,11 +403,48 @@ impl Settings {
         }
 
         let about = page(mtm, &tabs, "Information");
-        note(mtm, &about, information, 220.0, 150.0);
-        let indexed = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
-        indexed.setFrame(rect(Rect::new(20.0, 12.0, PAGE_WIDTH - 40.0, 200.0)));
-        indexed.setFont(Some(&NSFont::systemFontOfSize(12.0)));
-        about.addSubview(&indexed);
+        note(mtm, &about, information, 300.0, 76.0);
+        for (title, x) in [
+            ("Indexed items", 190.0),
+            ("Disk use", 330.0),
+            ("Last sync", 430.0),
+        ] {
+            label(mtm, &about, title, x, 262.0, 130.0);
+        }
+        let mut sources = Vec::new();
+        for (index, name) in ["Cloud folders", "Gmail"].into_iter().enumerate() {
+            let y = 232.0 - 32.0 * index as f64;
+            label(mtm, &about, name, 20.0, y, 160.0);
+            let cells = [
+                cell(mtm, &about, 190.0, y, 130.0),
+                cell(mtm, &about, 330.0, y, 90.0),
+                cell(mtm, &about, 430.0, y, 160.0),
+            ];
+            let frame = Rect::new(600.0, y - 5.0, 100.0, 30.0);
+            let sync = button(
+                mtm,
+                &about,
+                controller,
+                "Sync now",
+                sel!(syncSource:),
+                frame,
+            );
+            sync.setTag(index as isize);
+            sources.push(SourceRow { cells });
+        }
+        for (index, name) in ["Other app data", "Total on disk"].into_iter().enumerate() {
+            let y = 168.0 - 26.0 * index as f64;
+            label(mtm, &about, name, 20.0, y, 160.0);
+            let cells = [
+                cell(mtm, &about, 190.0, y, 130.0),
+                cell(mtm, &about, 330.0, y, 90.0),
+                cell(mtm, &about, 430.0, y, 160.0),
+            ];
+            cells[0].setHidden(true);
+            cells[2].setHidden(true);
+            sources.push(SourceRow { cells });
+        }
+        let indexed = live_text(mtm, &about, Rect::new(20.0, 12.0, PAGE_WIDTH - 40.0, 100.0));
 
         let status = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
         status.setFrame(rect(Rect::new(20.0, 10.0, 400.0, 36.0)));
@@ -380,6 +472,10 @@ impl Settings {
             apps,
             status,
             indexed,
+            mail_app,
+            mail_paths,
+            mail_note,
+            sources,
             gmail,
             gmail_status,
             cloud,
@@ -395,6 +491,30 @@ impl Settings {
 
     pub fn show_cloud(&self, summary: &[String]) {
         set_text(&self.cloud_status, &summary.join("\n"));
+    }
+
+    /// Rows are cloud folders, Gmail, other app data and the total.
+    pub fn show_sources(&self, sources: &[SourceInfo]) {
+        for (row, info) in self.sources.iter().zip(sources) {
+            for (cell, value) in row
+                .cells
+                .iter()
+                .zip([&info.items, &info.disk, &info.synced])
+            {
+                set_text(cell, value);
+            }
+        }
+    }
+
+    fn chosen_mail_app(&self) -> &str {
+        usize::try_from(self.mail_app.indexOfSelectedItem())
+            .ok()
+            .and_then(|index| self.mail_paths.get(index))
+            .map_or("", String::as_str)
+    }
+
+    pub fn describe_mail_app(&self) {
+        set_text(&self.mail_note, &mail_apps::explain(self.chosen_mail_app()));
     }
 
     pub fn show_indexed(&self, report: &str) {
@@ -418,6 +538,13 @@ impl Settings {
             set_text(field, &value);
         }
         set_text(&self.recent_days, &config.recent_days.to_string());
+        let chosen = self
+            .mail_paths
+            .iter()
+            .position(|path| *path == config.mail_app);
+        self.mail_app
+            .selectItemAtIndex(chosen.unwrap_or(0) as isize);
+        self.describe_mail_app();
         set_checked(&self.gmail, config.gmail);
         for (folder, button) in &self.cloud {
             set_checked(button, config.cloud_folders.contains(folder));
@@ -440,6 +567,7 @@ impl Settings {
             config.set(name, &text(field))?;
         }
         config.set("recent_days", &text(&self.recent_days))?;
+        config.set("mail_app", self.chosen_mail_app())?;
         config.gmail = checked(&self.gmail);
         for (folder, button) in &self.cloud {
             if checked(button) {
@@ -573,14 +701,19 @@ impl Settings {
     }
 }
 
-fn default_mail_app() -> String {
-    NSURL::URLWithString(&NSString::from_str("mailto:"))
-        .and_then(|url| NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&url))
-        .and_then(|url| url.path())
-        .and_then(|path| {
-            let name = PathBuf::from(path.to_string());
-            name.file_stem()
-                .map(|name| name.to_string_lossy().into_owned())
-        })
-        .unwrap_or_else(|| "none found".into())
+/// The apps that say they can handle mail links.
+fn installed_mail_apps() -> Vec<MailApp> {
+    let Some(link) = NSURL::URLWithString(&NSString::from_str("mailto:")) else {
+        return Vec::new();
+    };
+    let workspace = NSWorkspace::sharedWorkspace();
+    let path = |url: Retained<NSURL>| url.path().map(|path| path.to_string());
+    // Listing every handler arrived in macOS 12.
+    if workspace.respondsToSelector(sel!(URLsForApplicationsToOpenURL:)) {
+        let urls = workspace.URLsForApplicationsToOpenURL(&link);
+        mail_apps::arrange(urls.iter().filter_map(path))
+    } else {
+        let default = workspace.URLForApplicationToOpenURL(&link);
+        mail_apps::arrange(default.and_then(path))
+    }
 }

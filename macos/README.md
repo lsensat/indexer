@@ -23,6 +23,9 @@ Google Cloud **Desktop app** with the Gmail API enabled. The index is
 `~/Library/Application Support/Indexer/gmail.db` and is not encrypted. After replacing
 the app, macOS may ask to let it use its Keychain item again.
 
+**Open results in** lists the installed mail apps. Apple Mail opens the exact message;
+with any other choice, results open in Gmail on the web.
+
 Not yet ported from Windows: Microsoft and Outlook mail, Slack and Teams search, mail
 filters and preview, search from within hints, app switching shortcuts, double-click
 hints and storage details. Logic shared with Windows lives in `../core`.

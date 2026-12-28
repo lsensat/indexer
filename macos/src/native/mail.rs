@@ -69,6 +69,22 @@ pub fn status() -> String {
     format!("{email}\n{count} messages indexed · last sync: {synced}")
 }
 
+/// Messages indexed, bytes on disk and the time of the last sync.
+pub fn info() -> (Option<u64>, u64, Option<String>) {
+    let count = connected_email().and_then(|email| {
+        database(false)
+            .and_then(|db| gmail::count(&db, &email))
+            .ok()
+    });
+    let bytes = ["gmail.db", "gmail.db-wal", "gmail.db-shm"]
+        .iter()
+        .filter_map(|name| std::fs::metadata(file(name).ok()?).ok())
+        .map(|metadata| metadata.len())
+        .sum();
+    let synced = std::fs::read_to_string(file("gmail-synced.txt").unwrap_or_default()).ok();
+    (count, bytes, synced)
+}
+
 fn remove_index() -> Result<()> {
     for name in [
         "gmail.db",

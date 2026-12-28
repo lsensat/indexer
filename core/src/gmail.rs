@@ -643,6 +643,8 @@ pub struct Hit {
     pub sender: String,
     /// Local date, from a `received` column holding Unix seconds.
     pub date: String,
+    /// The Message-ID header, or empty.
+    pub internet_id: String,
 }
 
 /// The newest messages containing every word, ignoring case and accents.
@@ -654,8 +656,8 @@ pub fn search(db: &Database, account: &str, words: &str, limit: usize) -> Result
         .map(str::to_owned)
         .collect();
     let mut sql = String::from(
-        "SELECT thread, subject, sender, date(received,'unixepoch','localtime') \
-         FROM gmail_message WHERE account=?1",
+        "SELECT thread, subject, sender, date(received,'unixepoch','localtime'), \
+         internet_id FROM gmail_message WHERE account=?1",
     );
     for index in 0..patterns.len() {
         sql.push_str(&format!(
@@ -677,6 +679,7 @@ pub fn search(db: &Database, account: &str, words: &str, limit: usize) -> Result
             subject: query.text(1),
             sender: decode_header(&query.text(2)),
             date: query.text(3),
+            internet_id: query.text(4),
         });
     }
     Ok(hits)

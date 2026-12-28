@@ -137,6 +137,8 @@ pub struct Config {
     pub dim_percent: u8,
     /// Days of recently used files the empty launcher lists; 0 hides them.
     pub recent_days: u16,
+    /// The mail app chosen for results, or empty for the web.
+    pub mail_app: String,
     /// Whether a connected Gmail account is indexed.
     pub gmail: bool,
     /// The cloud folders whose file names are indexed.
@@ -167,6 +169,7 @@ impl Default for Config {
             hint_size: 12,
             dim_percent: 0,
             recent_days: 7,
+            mail_app: String::new(),
             gmail: true,
             cloud_folders: Vec::new(),
             apps: Default::default(),
@@ -235,6 +238,14 @@ impl Config {
             "hint_text" => self.hint_text = color("Hint text color")?,
             "hint_size" => self.hint_size = number(12, 22, "Hint size")? as u8,
             "dim_percent" => self.dim_percent = number(0, 90, "Overlay dimming")? as u8,
+            "mail_app" => {
+                if !value.is_empty()
+                    && (!value.starts_with('/') || value.chars().any(char::is_control))
+                {
+                    return Err("The mail app must be a full path.".into());
+                }
+                value.clone_into(&mut self.mail_app);
+            }
             "gmail" => {
                 self.gmail = match value {
                     "on" => true,
@@ -321,6 +332,9 @@ impl Config {
         } else {
             "gmail=off\n"
         });
+        if !self.mail_app.is_empty() {
+            text.push_str(&format!("mail_app={}\n", self.mail_app));
+        }
         for folder in &self.cloud_folders {
             text.push_str(&format!("cloud={folder}\n"));
         }
@@ -440,6 +454,7 @@ mod tests {
             ("recent_days", "0"),
             ("app_1", "/Applications/Safari.app"),
             ("gmail", "off"),
+            ("mail_app", "/System/Applications/Mail.app"),
             ("cloud", "/Users/me/Library/CloudStorage/GoogleDrive-a@b.io"),
             ("app_0", "https://example.com/a?b=c"),
         ] {
