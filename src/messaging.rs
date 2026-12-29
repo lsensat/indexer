@@ -105,7 +105,7 @@ impl Preferences {
 }
 
 fn slack_registration() -> Option<Registration> {
-    let client = option_env!("INDEXER_SLACK_CLIENT_ID")
+    let client = indexer_core::builtin::slack()
         .map(str::to_owned)
         .or_else(|| std::env::var("INDEXER_SLACK_CLIENT_ID").ok())
         .or_else(|| load(Source::Slack).ok().map(|account| account.client))
@@ -117,8 +117,8 @@ fn slack_registration() -> Option<Registration> {
 }
 
 pub fn teams_registration() -> Option<Registration> {
-    if let Some(client) = option_env!("INDEXER_TEAMS_CLIENT_ID") {
-        return Registration::teams(client, option_env!("INDEXER_TEAMS_TENANT_ID"));
+    if let Some((client, tenant)) = indexer_core::builtin::teams() {
+        return Registration::teams(client, tenant);
     }
     if let Ok(client) = std::env::var("INDEXER_TEAMS_CLIENT_ID") {
         let tenant = std::env::var("INDEXER_TEAMS_TENANT_ID").ok();

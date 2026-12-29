@@ -2061,6 +2061,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                 MICROSOFT_ACCOUNT if crate::microsoft_mail::connected() => {
                     post_owner(hwnd, MICROSOFT_DISCONNECT, 0)
                 }
+                MICROSOFT_ACCOUNT if indexer_core::builtin::microsoft().is_some() => {
+                    post_owner(hwnd, MICROSOFT_CONNECT, 0)
+                }
                 MICROSOFT_ACCOUNT => {
                     show_settings_page(hwnd, SettingsPage::MicrosoftSetup);
                     if let Ok(control) = GetDlgItem(

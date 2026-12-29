@@ -1,5 +1,6 @@
 //! Logic with no user interface, used by both apps.
 
+pub mod builtin;
 pub mod calculator;
 pub mod chat;
 pub mod gmail;

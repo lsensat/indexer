@@ -424,20 +424,29 @@ impl Settings {
             button(mtm, &email, controller, title, action, frame);
         }
         let microsoft = checkbox(mtm, &email, "Index Microsoft (Outlook) messages", 156.0);
-        label(mtm, &email, "Application (client) ID", 20.0, 129.0, 160.0);
+        let ask_microsoft = indexer_core::builtin::microsoft().is_none();
+        if ask_microsoft {
+            label(mtm, &email, "Application (client) ID", 20.0, 129.0, 160.0);
+        }
         let microsoft_client = NSTextField::textFieldWithString(&NSString::from_str(""), mtm);
         microsoft_client.setFrame(rect(Rect::new(188.0, 126.0, 330.0, 24.0)));
         microsoft_client.setUsesSingleLineMode(true);
         set_text(&microsoft_client, &super::microsoft::client_id());
+        microsoft_client.setHidden(!ask_microsoft);
         email.addSubview(&microsoft_client);
         let microsoft_status =
             live_text(mtm, &email, Rect::new(20.0, 76.0, PAGE_WIDTH - 40.0, 46.0));
         note(
             mtm,
             &email,
-            "Google asks for your OAuth client JSON file, Microsoft for your Entra app's ID. \
-             Access is read-only and sign-ins are kept in your Keychain. Search with @m. \
-             Saving with indexing off deletes that local index.",
+            if indexer_core::builtin::google().is_some() && !ask_microsoft {
+                "Signing in opens your browser. Access is read-only and sign-ins are kept in \
+                 your Keychain. Search with @m. Saving with indexing off deletes that index."
+            } else {
+                "This build lacks its own sign-in registration, so Google asks for your OAuth \
+                 client JSON file and Microsoft for your Entra app's ID. Access is read-only. \
+                 Search with @m. Saving with indexing off deletes that local index."
+            },
             6.0,
             30.0,
         );
@@ -456,19 +465,37 @@ impl Settings {
                 Kind::Slack => "Slack app Client ID",
                 Kind::Teams => "Application (client) ID",
             };
-            label(mtm, &messaging, what, 20.0, top - 27.0, 160.0);
-            let client = entry(mtm, &messaging, top - 30.0, &chat::client_id(kind));
+            let ask = !chat::built_in(kind);
+            if ask {
+                label(mtm, &messaging, what, 20.0, top - 27.0, 160.0);
+            }
+            let typed = if ask {
+                chat::client_id(kind)
+            } else {
+                String::new()
+            };
+            let client = entry(mtm, &messaging, top - 30.0, &typed);
+            client.setHidden(!ask);
             let mut next = top - 30.0;
             if kind == Kind::Teams {
-                label(
-                    mtm,
-                    &messaging,
-                    "Tenant ID (optional)",
-                    20.0,
-                    next - 27.0,
-                    160.0,
-                );
-                tenant = Some(entry(mtm, &messaging, next - 30.0, &chat::teams_tenant()));
+                if ask {
+                    label(
+                        mtm,
+                        &messaging,
+                        "Tenant ID (optional)",
+                        20.0,
+                        next - 27.0,
+                        160.0,
+                    );
+                }
+                let typed = if ask {
+                    chat::teams_tenant()
+                } else {
+                    String::new()
+                };
+                let field = entry(mtm, &messaging, next - 30.0, &typed);
+                field.setHidden(!ask);
+                tenant = Some(field);
                 next -= 30.0;
             }
             let frame = Rect::new(20.0, next - 54.0, PAGE_WIDTH - 40.0, 48.0);

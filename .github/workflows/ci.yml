@@ -7,6 +7,16 @@ on:
 permissions:
   contents: read
 
+# The sign-in registrations built into the apps; see "Sign-in setup" in the README.
+# Unset ones make the apps ask for a file or an identifier instead.
+env:
+  INDEXER_GOOGLE_CLIENT_ID: ${{ vars.INDEXER_GOOGLE_CLIENT_ID }}
+  INDEXER_GOOGLE_CLIENT_SECRET: ${{ secrets.INDEXER_GOOGLE_CLIENT_SECRET }}
+  INDEXER_MICROSOFT_CLIENT_ID: ${{ vars.INDEXER_MICROSOFT_CLIENT_ID }}
+  INDEXER_SLACK_CLIENT_ID: ${{ vars.INDEXER_SLACK_CLIENT_ID }}
+  INDEXER_TEAMS_CLIENT_ID: ${{ vars.INDEXER_TEAMS_CLIENT_ID }}
+  INDEXER_TEAMS_TENANT_ID: ${{ vars.INDEXER_TEAMS_TENANT_ID }}
+
 jobs:
   windows:
     runs-on: windows-latest

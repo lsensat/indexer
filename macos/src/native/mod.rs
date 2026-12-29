@@ -532,7 +532,9 @@ define_class!(
             let Some(settings) = current_settings() else {
                 return;
             };
-            if let Some(file) = settings.choose_client_file(self.mtm()) {
+            if indexer_core::builtin::google().is_some() {
+                sign_in(mail::Provider::Gmail, String::new());
+            } else if let Some(file) = settings.choose_client_file(self.mtm()) {
                 sign_in(mail::Provider::Gmail, file.to_string_lossy().into_owned());
             }
         }
@@ -542,7 +544,10 @@ define_class!(
             let Some(settings) = current_settings() else {
                 return;
             };
-            let client = settings.microsoft_client_id();
+            let client = match indexer_core::builtin::microsoft() {
+                Some(client) => client.to_owned(),
+                None => settings.microsoft_client_id(),
+            };
             if indexer_core::microsoft::valid_client_id(client.trim()) {
                 sign_in(mail::Provider::Microsoft, client);
             } else {

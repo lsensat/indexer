@@ -8,6 +8,7 @@ use super::{
 use crate::config;
 use dispatch2::DispatchQueue;
 use indexer_core::{
+    builtin,
     chat::{
         self, Account, Client, Kind, Registration, apply_tokens, authorization,
         check_token_response, code_fields, expired, identify, refresh_fields, token_endpoint,
@@ -60,7 +61,21 @@ pub fn teams_tenant() -> String {
     read_line("teams-tenant.txt").unwrap_or_default()
 }
 
+/// Whether signing in needs nothing typed.
+pub fn built_in(kind: Kind) -> bool {
+    match kind {
+        Kind::Slack => builtin::slack().is_some(),
+        Kind::Teams => builtin::teams().is_some(),
+    }
+}
+
 pub fn registration(kind: Kind, client: &str, tenant: &str) -> Result<Registration> {
+    let (client, tenant) = match kind {
+        Kind::Slack => (builtin::slack().unwrap_or(client), tenant),
+        Kind::Teams => builtin::teams().map_or((client, tenant), |(client, tenant)| {
+            (client, tenant.unwrap_or(""))
+        }),
+    };
     match kind {
         Kind::Slack => Registration::slack(client)
             .ok_or_else(|| "Enter the Slack app's Client ID, such as 123456.789012.".into()),

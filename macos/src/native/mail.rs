@@ -175,7 +175,10 @@ impl Provider {
 
     fn connect(self, https: &Https, input: &str) -> Result<()> {
         match self {
-            Self::Gmail => connect_gmail(https, Path::new(input)),
+            // An empty input means the built-in registration.
+            Self::Gmail => {
+                connect_gmail(https, Some(input).filter(|i| !i.is_empty()).map(Path::new))
+            }
             Self::Microsoft => microsoft::connect(https, input),
         }
     }
@@ -352,7 +355,13 @@ pub fn authorize(
     })
 }
 
-fn connect_gmail(https: &Https, client_file: &Path) -> Result<()> {
+/// The registration to sign in with: the chosen file, or the one built into the app.
+fn gmail_client(client_file: Option<&Path>) -> Result<(String, String)> {
+    let Some(client_file) = client_file else {
+        let (id, secret) =
+            indexer_core::builtin::google().ok_or("Choose a Google OAuth client JSON file.")?;
+        return Ok((id.to_owned(), secret.to_owned()));
+    };
     let mut input = Vec::new();
     std::fs::File::open(client_file)
         .and_then(|file| file.take(64 * 1024).read_to_end(&mut input))
@@ -360,13 +369,21 @@ fn connect_gmail(https: &Https, client_file: &Path) -> Result<()> {
     let wrong_file = "Choose a Google OAuth client JSON for a Desktop app.";
     let parsed: Value = serde_json::from_slice(&input).map_err(|_| wrong_file)?;
     let client = &parsed["installed"];
+    Ok((
+        required(client, "client_id")
+            .map_err(|_| wrong_file)?
+            .to_owned(),
+        required(client, "client_secret")
+            .map_err(|_| wrong_file)?
+            .to_owned(),
+    ))
+}
+
+fn connect_gmail(https: &Https, client_file: Option<&Path>) -> Result<()> {
+    let (client_id, client_secret) = gmail_client(client_file)?;
     let mut account = Account {
-        client_id: required(client, "client_id")
-            .map_err(|_| wrong_file)?
-            .to_owned(),
-        client_secret: required(client, "client_secret")
-            .map_err(|_| wrong_file)?
-            .to_owned(),
+        client_id,
+        client_secret,
         refresh_token: String::new(),
     };
 

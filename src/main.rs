@@ -796,8 +796,13 @@ unsafe fn select_google_client(window: HWND) {
     if !valid || !IsWindow(Some(window)).as_bool() {
         return;
     }
-    let Some(path) = settings::gmail_client_path(window) else {
-        return;
+    let path = if indexer_core::builtin::google().is_some() {
+        None
+    } else {
+        let Some(path) = settings::gmail_client_path(window) else {
+            return;
+        };
+        Some(path)
     };
     APP.with(|state| {
         let state = state.borrow();

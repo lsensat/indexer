@@ -57,15 +57,28 @@ impl Account {
     }
 }
 
-pub fn authorize(owner: isize, path: &Path) -> Result<(Account, String)> {
+/// The registration to sign in with: the chosen file, or the one built into the app.
+fn client(path: Option<&Path>) -> Result<Client> {
+    let Some(path) = path else {
+        let (id, secret) =
+            indexer_core::builtin::google().ok_or("Choose a Google OAuth client JSON file.")?;
+        return Ok(Client {
+            client_id: id.into(),
+            client_secret: secret.into(),
+        });
+    };
     let mut input = Vec::new();
     fs::File::open(path)
         .and_then(|file| file.take(64 * 1024).read_to_end(&mut input))
         .map_err(|_| "Could not read the Google OAuth JSON file.".to_owned())?;
     let parsed: Value = serde_json::from_slice(&input)
         .map_err(|_| "Choose a Google OAuth client JSON for a Desktop app.".to_owned())?;
-    let client: Client = serde_json::from_value(parsed["installed"].clone())
-        .map_err(|_| "Choose a Google OAuth client JSON for a Desktop app.".to_owned())?;
+    serde_json::from_value(parsed["installed"].clone())
+        .map_err(|_| "Choose a Google OAuth client JSON for a Desktop app.".to_owned())
+}
+
+pub fn authorize(owner: isize, path: Option<&Path>) -> Result<(Account, String)> {
+    let client = client(path)?;
 
     let [code, redirect, verifier] = browser_authorize(
         owner,

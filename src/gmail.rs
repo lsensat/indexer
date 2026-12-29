@@ -42,7 +42,7 @@ fn database(write: bool) -> Result<Database> {
     Ok(db)
 }
 
-pub fn connect(owner: isize, client: &Path) -> Result<String> {
+pub fn connect(owner: isize, client: Option<&Path>) -> Result<String> {
     let (account, _) = gmail_auth::authorize(owner, client)?;
     let _guard = ACCOUNT_FILES.write().map_err(|e| e.to_string())?;
     account.save()?;

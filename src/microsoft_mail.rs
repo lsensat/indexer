@@ -66,7 +66,7 @@ pub fn client_id() -> String {
     Account::load()
         .ok()
         .map(|account| account.client_id)
-        .or_else(|| option_env!("INDEXER_MICROSOFT_CLIENT_ID").map(str::to_owned))
+        .or_else(|| indexer_core::builtin::microsoft().map(str::to_owned))
         .unwrap_or_default()
 }
 

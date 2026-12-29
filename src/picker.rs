@@ -647,7 +647,8 @@ pub enum OutlookRequest {
 }
 
 pub enum CloudLogin {
-    Google(PathBuf),
+    /// The OAuth client file, or none for the built-in registration.
+    Google(Option<PathBuf>),
     Microsoft(String),
 }
 
@@ -1059,7 +1060,9 @@ impl CloudWorker {
                         generation = id;
                         post("Waiting for sign-in in your browser…".into(), true, false);
                         let result = match login {
-                            CloudLogin::Google(path) => gmail::connect(owner, &path).map(|_| ()),
+                            CloudLogin::Google(path) => {
+                                gmail::connect(owner, path.as_deref()).map(|_| ())
+                            }
                             CloudLogin::Microsoft(client_id) => {
                                 microsoft_mail::connect(owner, client_id)
                             }

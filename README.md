@@ -359,6 +359,37 @@ every push and pull request.
 If `bindings.json` cannot be read, Indexer copies it to `bindings.invalid.json`,
 starts with default settings and leaves the local indexes as they are.
 
+## Sign-in setup
+
+A build that carries its own app registrations signs in straight through the browser, on
+Windows and macOS alike. Without them, the apps ask for a Google OAuth file or an
+application ID. Register once:
+
+- **Google:** in [Google Cloud Console](https://console.cloud.google.com/), enable the
+  Gmail API, set up the consent screen with the `gmail.readonly` scope and create an
+  OAuth client of type **Desktop app**. Note its client ID and client secret.
+- **Microsoft:** in [Microsoft Entra](https://entra.microsoft.com/), register an app for
+  organizational and personal accounts, add the **Mobile and desktop applications**
+  redirect URI `http://localhost/oauth` and the delegated permissions **Mail.Read** and
+  **User.Read**. Note its Application (client) ID.
+
+For the builds made by GitHub Actions, add these under the repository's **Settings →
+Secrets and variables → Actions**. For local builds, set them as environment variables
+before running Cargo.
+
+| Name | Kind |
+|---|---|
+| `INDEXER_GOOGLE_CLIENT_ID` | variable |
+| `INDEXER_GOOGLE_CLIENT_SECRET` | secret |
+| `INDEXER_MICROSOFT_CLIENT_ID` | variable |
+| `INDEXER_SLACK_CLIENT_ID`, `INDEXER_TEAMS_CLIENT_ID`, `INDEXER_TEAMS_TENANT_ID` | variables, optional |
+
+The values end up inside the apps, where anyone with a copy can read them; desktop
+sign-in is designed for that. Reading Gmail is a restricted Google permission. While the
+consent screen is in **Testing**, only listed test users can sign in, and they must do
+so again every seven days. Publishing it without verification shows a warning and allows
+up to 100 users. Wider distribution needs Google's verification.
+
 ## Build
 
 Use a Windows x64 Rust MSVC toolchain and the MSVC and Windows SDK build
