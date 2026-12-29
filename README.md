@@ -5,6 +5,8 @@
 Indexer is a small Windows 11 app, written in Rust, that waits in the notification
 area until you call it.
 
+> **macOS:** a version is in development. See [what works so far](#macos-in-development).
+
 Your things are spread out: files on disk and in cloud folders, emails in one app,
 messages in Slack or Teams. Instead of opening each one and searching there,
 press **Ctrl+Space**, type what you remember, and open the result with **Enter**.
@@ -101,9 +103,9 @@ The click grid covers the rest.
 - Email access is read-only: your messages, labels and read status don't change.
 - Cloud folders are scanned by file name and date, without opening your files.
 
-## macOS
+## macOS (in development)
 
-An early [macOS version](macos/README.md) has a launcher for apps, files and sums,
+The [macOS version](macos/README.md) is still in development. So far it has a launcher for apps, files and sums,
 plus keyboard hints for Finder, Safari and Brave. It does not search mail, chat or
 cloud folders yet, and has no number shortcuts.
 
